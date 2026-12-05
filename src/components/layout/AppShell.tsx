@@ -8,6 +8,7 @@ import { AuthProvider } from "@/components/providers/AuthProvider";
 import { ThemeToggle } from "@/components/layout/ThemeToggle";
 import { ThemeBackdrop } from "@/components/layout/ThemeBackdrop";
 import { AccountRequests } from "@/components/layout/AccountRequests";
+import { WrappedLauncher } from "@/components/wrapped/WrappedLauncher";
 import Link from "next/link";
 import { canApproveAccounts, canManageAdmins } from "@/lib/auth/permissions";
 import { isOwner } from "@/lib/auth/types";
@@ -49,6 +50,7 @@ export function AppShell({ user, team, children }: { user: AuthUser; team: TeamM
           </div>
           {canApproveAccounts(user) ? <AccountRequests /> : null}
           <SyncStatusBar />
+          <WrappedLauncher />
           <div className="flex-1 overflow-y-auto pb-4">{children}</div>
           <BottomNav />
         </div>
