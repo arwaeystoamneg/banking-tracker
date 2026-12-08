@@ -1,7 +1,7 @@
 import "server-only";
 
 import { cookies } from "next/headers";
-import { AUTH_COOKIE_NAME, checkSecret, makeCredentialVersion, verifyAuthToken } from "@/lib/auth/passphrase";
+import { AUTH_COOKIE_NAME, verifyAuthToken } from "@/lib/auth/passphrase";
 import { isConfiguredAccountRole, type AuthUser } from "@/lib/auth/types";
 import { currentRegisteredUser, isCurrentAccountSession } from "@/lib/auth/accounts";
 import { withAdminStatus } from "@/lib/auth/admins";
@@ -40,16 +40,8 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
   }
 
   if (isConfiguredAccountRole(user.role) && !(await isCurrentAccountSession(user))) return null;
-  if (user.role === "admin") {
-    const passphrase = process.env.APP_PASSPHRASE;
-    if (
-      !passphrase ||
-      !user.accountVersion ||
-      !(await checkSecret(user.accountVersion, await makeCredentialVersion(passphrase)))
-    ) {
-      return null;
-    }
-  }
+  // The shared admin login no longer exists; an old cookie from it is signed out.
+  if (user.role === "admin") return null;
 
   // Admin status is looked up on every request (not kept in the cookie), so removing it takes effect right away.
   return withRankAndAdmin({ role: user.role, userId: user.userId, name: user.name });

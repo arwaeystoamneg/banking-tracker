@@ -133,4 +133,14 @@ describe("authenticateLogin", () => {
     });
     expect(result).toMatchObject({ user: { role: "individual", userId: "ray", name: "Ray Tang" } });
   });
+
+  it("has no shared admin password login any more", async () => {
+    process.env.APP_PASSPHRASE = "admin-pass";
+    process.env.AUTH_COOKIE_SECRET = "s".repeat(32);
+    process.env.APP_USERS_JSON = JSON.stringify([{ id: "ray", name: "Ray Tang", password: "ray-pass" }]);
+    for (const username of ["admin", ""]) {
+      const result = await authenticateLogin({ mode: "account", username, passphrase: "admin-pass", attemptKey: `test:admin-${username}` });
+      expect(result).toEqual({ error: LOGIN_ERROR.credentials });
+    }
+  });
 });

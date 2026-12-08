@@ -1,10 +1,6 @@
 import "server-only";
 
-import {
-  checkPassphrase,
-  makeAuthToken,
-  makeCredentialVersion,
-} from "@/lib/auth/passphrase";
+import { makeAuthToken, makeCredentialVersion } from "@/lib/auth/passphrase";
 import {
   authenticateAccount,
   authenticateRegisteredAccount,
@@ -25,15 +21,6 @@ import { LOGIN_ERROR, type LoginErrorCode } from "@/lib/auth/loginErrors";
 
 export { LOGIN_ERROR, LOGIN_ERROR_MESSAGES, isLoginErrorCode, safeLoginDestination } from "@/lib/auth/loginErrors";
 export type { LoginErrorCode } from "@/lib/auth/loginErrors";
-
-async function isAdminPassphrase(passphrase: string): Promise<boolean> {
-  try {
-    return Boolean(passphrase) && (await checkPassphrase(passphrase));
-  } catch (error) {
-    if (error instanceof Error && /APP_PASSPHRASE is not set/.test(error.message)) return false;
-    throw error;
-  }
-}
 
 export async function authenticateLogin(input: {
   mode: string;
@@ -64,16 +51,10 @@ export async function authenticateLogin(input: {
   }
 
   try {
+    // The shared APP_PASSPHRASE "admin" login was removed (2026-12-07): Ray's own account is the admin.
     let user: AuthUser | null = null;
     if (isDemo) {
       user = { role: "demo", userId: "demo", name: "Demo" };
-    } else if ((!username || username.toLowerCase() === "admin") && (await isAdminPassphrase(input.passphrase))) {
-      user = {
-        role: "admin",
-        userId: "admin",
-        name: "Admin",
-        accountVersion: await makeCredentialVersion(input.passphrase),
-      };
     } else if (username && input.passphrase) {
       user = await authenticateAccount(username, input.passphrase);
       if (!user) {

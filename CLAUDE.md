@@ -98,7 +98,9 @@ Decisions already made — do not relitigate without asking:
   this outgrows three people.
 - **PWA, not native.** Web manifest + service worker, installed via Add to Home Screen. Avoids App Store
   review entirely, which matters because gambling-adjacent apps draw scrutiny even when they handle no money.
-- **Access control uses three roles.** Admin retains the shared `APP_PASSPHRASE` and can change all data.
+- **Access control uses three roles.** (2026-12-07: the shared `APP_PASSPHRASE` "admin" login was removed at Ray's
+  request; Ray's own account is the admin, and old shared-admin cookies are signed out. `APP_PASSPHRASE` may still
+  be set for the import scripts' cookie minting, which therefore no longer authenticate.) Formerly: admin retained the shared `APP_PASSPHRASE` and could change all data.
   Environment-configured individual accounts can read all live data but mutate only their own games,
   sessions, and child rows. Demo is read-only and uses `DEMO_SHEET_ID`, never the live sheet.
 - **Sign-ups (added 2026-11 at Ray's request).** "Create an account" on /login (`/api/register`) adds a row

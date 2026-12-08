@@ -46,7 +46,7 @@ export function LoginForm() {
         <div className="space-y-1 text-center">
           <h1 className="text-lg font-semibold tracking-tight text-neutral-100">Create an account</h1>
           <p className="text-sm text-neutral-400">
-            You can look around the demo right away. Ray or admin approves you for the shared tracker.
+            You can look around the demo right away. Ray or an admin approves you for the shared tracker.
           </p>
         </div>
         <form action="/api/register" method="POST" className="space-y-3">
@@ -97,7 +97,7 @@ export function LoginForm() {
           name="username"
           autoFocus
           autoComplete="username"
-          placeholder="Username, admin, or demo"
+          placeholder="Username, or demo"
           className="h-14 w-full rounded-xl border border-neutral-800 bg-neutral-900 px-4 text-base text-neutral-100 outline-none focus:border-neutral-500"
         />
         <input
