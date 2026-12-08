@@ -116,7 +116,8 @@ export async function listTeamMembers(): Promise<TeamMember[]> {
   const approved = registered
     .filter((account) => account.status === "approved" && !ids.has(account.account_id))
     .map((account) => ({ id: account.account_id, name: account.name, role: account.role }));
-  return [...configured, ...approved];
+  const { teamWithRanks } = await import("@/lib/auth/ranks");
+  return teamWithRanks([...configured, ...approved]);
 }
 
 /**

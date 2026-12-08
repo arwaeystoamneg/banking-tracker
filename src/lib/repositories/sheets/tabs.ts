@@ -338,6 +338,19 @@ export const ADMINS_TAB: TabConfig = {
   booleanFields: [],
 };
 
+/**
+ * Ranks Ray sets from the Ranks menu: a role override (individual|employee, blank = the account's own) and
+ * `frozen`. Server-only like Admins. See src/lib/auth/ranks.ts.
+ */
+export const RANKS_TAB: TabConfig = {
+  tabName: "Ranks",
+  idField: "account_id",
+  headers: ["account_id", "name", "role", "frozen", "updated_by", "updated_at", "_row_version"],
+  numberFields: ["_row_version"],
+  nullableNumberFields: [],
+  booleanFields: ["frozen"],
+};
+
 export const ALL_TABS = [
   GAMES_TAB,
   SIDEBETS_TAB,
@@ -355,4 +368,5 @@ export const ALL_TABS = [
   AUTO_TRIPS_TAB,
   ACCOUNTS_TAB,
   ADMINS_TAB,
+  RANKS_TAB,
 ];

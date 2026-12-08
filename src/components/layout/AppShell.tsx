@@ -9,7 +9,7 @@ import { ThemeToggle } from "@/components/layout/ThemeToggle";
 import { ThemeBackdrop } from "@/components/layout/ThemeBackdrop";
 import { AccountRequests } from "@/components/layout/AccountRequests";
 import { WrappedLauncher } from "@/components/wrapped/WrappedLauncher";
-import Link from "next/link";
+import { RanksMenu } from "@/components/layout/RanksMenu";
 import { canApproveAccounts, canManageAdmins } from "@/lib/auth/permissions";
 import { isOwner } from "@/lib/auth/types";
 import type { AuthUser, TeamMember } from "@/lib/auth/types";
@@ -35,11 +35,7 @@ export function AppShell({ user, team, children }: { user: AuthUser; team: TeamM
                       : user.role}
             </span>
             <div className="flex items-center">
-              {canManageAdmins(user) ? (
-                <Link href="/admins" className="min-h-9 px-2 leading-9 text-muted-strong active:text-foreground">
-                  Admins
-                </Link>
-              ) : null}
+              {canManageAdmins(user) ? <RanksMenu /> : null}
               <ThemeToggle userId={user.userId} />
               <form action="/api/logout" method="POST">
                 <button type="submit" className="min-h-9 px-2 text-muted-strong active:text-foreground">

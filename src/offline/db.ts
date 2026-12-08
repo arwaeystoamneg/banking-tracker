@@ -192,3 +192,26 @@ export async function setLastSyncedAt(iso: string): Promise<void> {
   if (!db) return;
   await db.meta.put({ key: "lastSyncedAt", value: iso });
 }
+
+/**
+ * A frozen account's phone: drops every cached copy of the tracker's data (and the saved app pages) so nothing
+ * stays readable on the device. The write queue is kept, so anything logged before the freeze syncs if Ray
+ * unfreezes them.
+ */
+export async function clearCachedTrackerData(user: AuthUser): Promise<void> {
+  if (typeof window === "undefined") return;
+  const safeId = user.userId.replace(/[^a-zA-Z0-9_-]/g, "_");
+  const name = `cardroom-banking-tool-user-${safeId}`;
+  if (await Dexie.exists(name)) {
+    const target = new OfflineDatabase(name);
+    await target.open();
+    try {
+      await Promise.all(
+        target.tables.filter((table) => table.name !== "writeQueue" && table.name !== "meta").map((table) => table.clear()),
+      );
+    } finally {
+      target.close();
+    }
+  }
+  if ("caches" in window) await caches.delete("app-pages");
+}

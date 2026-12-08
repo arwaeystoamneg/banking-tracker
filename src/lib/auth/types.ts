@@ -30,6 +30,8 @@ export interface AuthUser {
    * individual/employee so they keep their own sessions, payroll and identity; permission checks use isAdmin().
    */
   admin?: boolean;
+  /** Ray froze this account (Ranks tab): it can sign in but sees nothing of the tracker; its data stays. */
+  frozen?: boolean;
 }
 
 /** The account that owns the app: always admin, and the only one who can grant or remove admin status. */
@@ -37,7 +39,7 @@ export const OWNER_ACCOUNT_ID = "ray";
 
 /** Full admin powers: the shared admin login, or a person with admin status. */
 export function isAdmin(user: AuthUser): boolean {
-  return user.role === "admin" || (user.admin === true && isConfiguredAccountRole(user.role) && !user.pending);
+  return user.role === "admin" || (user.admin === true && isConfiguredAccountRole(user.role) && !user.pending && !user.frozen);
 }
 
 /** Ray's APP_USERS_JSON account. A sign-up can never take the id "ray", and the shared admin login isn't Ray. */
@@ -58,5 +60,5 @@ export interface TeamMember {
  * role that is not. Review of loss reports stays admin-only.
  */
 export function isPrivilegedUser(user: AuthUser): boolean {
-  return user.role === "admin" || isConfiguredAccountRole(user.role);
+  return user.role === "admin" || (isConfiguredAccountRole(user.role) && !user.frozen);
 }

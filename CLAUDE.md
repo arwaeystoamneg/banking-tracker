@@ -123,6 +123,15 @@ Decisions already made — do not relitigate without asking:
   shared login only). Ray (`OWNER_ACCOUNT_ID`, the APP_USERS_JSON `ray`) is always admin and is the only one who can
   grant or remove it (`canManageAdmins`), from the Admins link in the top bar (`/admins`, `/api/admins`). If the
   Admins tab can't be read, nobody but Ray is admin for that request.
+- **Ranks + frozen (added 2026-12-07).** All rank editing is Ray's, from the "Ranks ▾" dropdown in the top bar
+  (same list at `/admins`; `/api/admins` GET/POST `{id, admin?, role?, frozen?}`, `canManageAdmins`). Role
+  (individual = Partner / employee) is overridden by the `Ranks` tab (`account_id · name · role · frozen · updated_by
+  · updated_at`, `src/lib/auth/ranks.ts`), applied every request in `getCurrentUser` (`withRank`, before admin status)
+  and to the team list (`teamWithRanks`, so payroll follows it); this works for APP_USERS_JSON accounts too, with no
+  Vercel edit. Frozen: the person can sign in but the `(app)` layout renders `FrozenScreen` only (which wipes the
+  phone's cached data and saved pages, keeping the unsent write queue), and `requireCurrentUser` refuses every API
+  call with 403. A frozen account is never admin. Their rows, pay, loans and team listing are untouched. Ray can't be
+  re-ranked or frozen. If the Ranks tab can't be read, everyone keeps their own role and nobody is frozen.
 
 ### Environment
 

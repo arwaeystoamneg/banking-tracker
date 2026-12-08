@@ -26,6 +26,8 @@ export interface MockTables {
   accounts: Record<string, unknown>[];
   /** Admin status grants (server-only, see src/lib/auth/admins.ts). */
   admins: Record<string, unknown>[];
+  /** Ray's rank overrides and frozen status (server-only, see src/lib/auth/ranks.ts). */
+  ranks: Record<string, unknown>[];
 }
 
 const TABLE_NAMES: (keyof MockTables)[] = [
@@ -45,6 +47,7 @@ const TABLE_NAMES: (keyof MockTables)[] = [
   "autoTrips",
   "accounts",
   "admins",
+  "ranks",
 ];
 
 const STORE_PATH = path.join(process.cwd(), ".data", "mock-store.json");
