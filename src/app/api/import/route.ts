@@ -60,7 +60,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const snapshot = snapshotSchema.parse(body);
     // Snapshots never contain sign-ups (password hashes aren't exported), so keep the ones already here.
-    replaceMockStore({ ...snapshot, accounts: getMockStore().accounts, admins: getMockStore().admins, ranks: getMockStore().ranks });
+    replaceMockStore({ ...snapshot, accounts: getMockStore().accounts, admins: getMockStore().admins, ranks: getMockStore().ranks, trips: getMockStore().trips, tripFund: getMockStore().tripFund });
     return NextResponse.json({ ok: true });
   } catch (err) {
     return apiError(err);

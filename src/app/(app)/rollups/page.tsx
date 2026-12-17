@@ -22,6 +22,7 @@ import { formatMoney } from "@/lib/decimal";
 import { useReimbursements } from "@/hooks/useReimbursements";
 import { applyExpenses, pnlByTrip } from "@/lib/stats/tripPnl";
 import { TripPnlTable } from "@/components/stats/TripPnlTable";
+import { StartTripCard } from "@/components/trips/StartTripCard";
 import { useGames } from "@/hooks/useGames";
 import { NO_GAME, sessionsByGame } from "@/lib/sessionGames";
 
@@ -195,10 +196,11 @@ export default function RollupsPage() {
           ))
         )
       ) : null}
+      {!isLoading && view === "trips" ? <StartTripCard tripsWithSessions={groupSessionsIntoTrips(allSessions).map((trip) => trip.name)} /> : null}
       {!isLoading && view === "trips" ? <TripPnlTable rows={tripPnl.rows} total={tripPnl.total} showCosts={canShowPay} /> : null}
       {!isLoading && view === "trips" ? (
         trips.length === 0 ? (
-          <p className="text-sm text-muted">No trips yet. Put sessions in a trip from the Sessions tab.</p>
+          <p className="text-sm text-muted">No sessions in a trip yet. Put sessions in a trip from the Sessions tab.</p>
         ) : (
           trips.map((trip) => (
             <ResultStatsCard key={trip.id} title={trip.name} href={tripHref(trip.name)} sessions={trip.sessions} breakdowns={[{ heading: "By player", rows: sessionsByPlayer(trip.sessions) }]} />

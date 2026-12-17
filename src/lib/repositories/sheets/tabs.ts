@@ -351,6 +351,39 @@ export const RANKS_TAB: TabConfig = {
   booleanFields: ["frozen"],
 };
 
+/** Trips Ray started by name, so one exists before its first session. Server-only. See src/lib/tripRecords.ts. */
+export const TRIPS_TAB: TabConfig = {
+  tabName: "Trips",
+  idField: "trip_key",
+  headers: ["trip_key", "name", "started_on", "started_by", "started_at", "_row_version"],
+  numberFields: ["_row_version"],
+  nullableNumberFields: [],
+  booleanFields: [],
+};
+
+/** Each trip's fund: money put in, paid out, returned, asked for. Server-only. See src/lib/tripFund.ts. */
+export const TRIP_FUND_TAB: TabConfig = {
+  tabName: "TripFund",
+  idField: "entry_id",
+  headers: [
+    "entry_id",
+    "trip",
+    "date",
+    "kind",
+    "person",
+    "person_id",
+    "amount",
+    "category",
+    "note",
+    "recorded_by",
+    "recorded_at",
+    "_row_version",
+  ],
+  numberFields: ["amount", "_row_version"],
+  nullableNumberFields: [],
+  booleanFields: [],
+};
+
 export const ALL_TABS = [
   GAMES_TAB,
   SIDEBETS_TAB,
@@ -369,4 +402,6 @@ export const ALL_TABS = [
   ACCOUNTS_TAB,
   ADMINS_TAB,
   RANKS_TAB,
+  TRIPS_TAB,
+  TRIP_FUND_TAB,
 ];

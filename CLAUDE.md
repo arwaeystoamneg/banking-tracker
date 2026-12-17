@@ -215,6 +215,14 @@ Auto-add: on a trip's page Ray/admin can turn a trip on for a player (`AutoTrips
 since, updated_by). The server then sets `trip` on that player's new sessions dated on/after `since`, inside
 `sessions.create` in `authorized.ts`; the lookup is wrapped so a failure only means "no trip", never a failed save.
 One trip per player at a time; nothing on the logging form changes.
+Started trips + trip fund (2026-12-16): Ray/admin start a trip by name on Stats → Trips (`Trips` tab: trip_key ·
+name · started_on · started_by · started_at), so it has a page before any session; started trips show in the trip
+pickers. Each trip page has a fund (`TripFund` tab: entry_id · trip · date · kind contribution|payout|refund|income|pledge
+· person · person_id · amount · category · note · recorded_by · recorded_at). Balance = in − out; each contributor's
+"gets back" = their share of contributions × (contributions + income − payouts) − what they've had returned; pledges
+are asks, shown as "owes" until contributed. Settle up records refunds that empty it. Everyone on the team reads it;
+only Ray/admin write (`/api/trips`, `/api/trip-fund`). Both are server-only stores (`src/lib/tripRecords.ts`),
+never the offline queue, so they can't affect logging. Math in `src/lib/tripFund.ts`.
 
 Room colors live in the `RoomColors` tab (room, color hex, updated_by). Everyone reads them via
 `/api/room-colors`; only Ray/admin set them (session page → Cardroom → "Room colors"). They're kept out of the

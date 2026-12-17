@@ -108,3 +108,10 @@ export function tripNames(sessions: Session[]): string[] {
 export function tripHref(name: string): string {
   return `/trips/${encodeURIComponent(name)}`;
 }
+
+/** Trip names from sessions, then any trip Ray started that has no sessions yet, so it can be picked. */
+export function withStartedTrips(names: string[], started: { name: string }[]): string[] {
+  const seen = new Set(names.map((name) => name.toLowerCase()));
+  const extra = started.map((trip) => trip.name.trim()).filter((name) => name && !seen.has(name.toLowerCase()));
+  return [...extra, ...names];
+}

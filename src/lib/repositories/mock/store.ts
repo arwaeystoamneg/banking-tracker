@@ -28,6 +28,9 @@ export interface MockTables {
   admins: Record<string, unknown>[];
   /** Ray's rank overrides and frozen status (server-only, see src/lib/auth/ranks.ts). */
   ranks: Record<string, unknown>[];
+  /** Started trips and trip funds (server-only, see src/lib/tripRecords.ts). */
+  trips: Record<string, unknown>[];
+  tripFund: Record<string, unknown>[];
 }
 
 const TABLE_NAMES: (keyof MockTables)[] = [
@@ -48,6 +51,8 @@ const TABLE_NAMES: (keyof MockTables)[] = [
   "accounts",
   "admins",
   "ranks",
+  "trips",
+  "tripFund",
 ];
 
 const STORE_PATH = path.join(process.cwd(), ".data", "mock-store.json");

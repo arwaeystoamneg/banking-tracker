@@ -7,7 +7,8 @@ import { Button } from "@/components/ui/Button";
 import { SessionListItem } from "@/components/sessions/SessionListItem";
 import { TripGroup } from "@/components/sessions/TripGroup";
 import { BulkMarkPanel } from "@/components/sessions/BulkMarkPanel";
-import { groupSessionsIntoTrips, sessionTrip } from "@/lib/trips";
+import { groupSessionsIntoTrips, sessionTrip, withStartedTrips } from "@/lib/trips";
+import { useStartedTrips } from "@/hooks/useTripRecords";
 import { canMarkPayrollPaid } from "@/lib/payroll";
 import { byPlayTimeNewestFirst, isSessionOpen } from "@/lib/sessionHelpers";
 import { ownsSession } from "@/lib/auth/permissions";
@@ -44,7 +45,11 @@ export default function SessionsPage() {
   const trips = useMemo(() => groupSessionsIntoTrips(visible), [visible]);
   // In the Trips view, sessions nobody put in a trip are listed on their own after the trips.
   const untripped = useMemo(() => sortedAll.filter((s) => !sessionTrip(s)), [sortedAll]);
-  const allTripNames = useMemo(() => groupSessionsIntoTrips(sessions).map((trip) => trip.name), [sessions]);
+  const { startedTrips } = useStartedTrips();
+  const allTripNames = useMemo(
+    () => withStartedTrips(groupSessionsIntoTrips(sessions).map((trip) => trip.name), startedTrips),
+    [sessions, startedTrips],
+  );
   const pickedSessions = useMemo(() => sessions.filter((s) => picked.has(s.session_id)), [sessions, picked]);
 
   function toggle(sessionId: string) {
