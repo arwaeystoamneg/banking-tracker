@@ -1,5 +1,17 @@
 import { d, type Decimal } from "@/lib/decimal";
 import type { Reimbursement } from "@/lib/validation/schemas";
+import { reimbursementSlips } from "@/lib/backing";
+
+/** What's still owed on one reimbursement: its amount less any backer shares already paid. */
+export function stillOwed(item: Reimbursement): Decimal {
+  if (item.status !== "owed") return d(0);
+  return reimbursementSlips(item).reduce((sum, slip) => (slip.paidAt ? sum : sum.plus(slip.amount)), d(0));
+}
+
+/** What has been paid on one reimbursement so far (all of it once paid). */
+export function paidSoFar(item: Reimbursement): Decimal {
+  return d(item.amount).minus(stillOwed(item));
+}
 
 export interface PersonReimbursements {
   name: string;
@@ -20,7 +32,8 @@ export function reimbursementsByPerson(items: Reimbursement[]): PersonReimbursem
     const group = groups.get(key) ?? { name: item.payee.trim() || "Unknown", owedItems: [], owed: d(0), paid: d(0), paidCount: 0 };
     if (item.status === "owed") {
       group.owedItems.push(item);
-      group.owed = group.owed.plus(item.amount);
+      group.owed = group.owed.plus(stillOwed(item));
+      group.paid = group.paid.plus(paidSoFar(item));
     } else {
       group.paid = group.paid.plus(item.amount);
       group.paidCount += 1;
@@ -31,11 +44,11 @@ export function reimbursementsByPerson(items: Reimbursement[]): PersonReimbursem
 }
 
 export function totalOwed(items: Reimbursement[]): Decimal {
-  return items.filter((item) => item.status === "owed").reduce((sum, item) => sum.plus(item.amount), d(0));
+  return items.reduce((sum, item) => sum.plus(stillOwed(item)), d(0));
 }
 
 export function totalPaid(items: Reimbursement[]): Decimal {
-  return items.filter((item) => item.status === "paid").reduce((sum, item) => sum.plus(item.amount), d(0));
+  return items.reduce((sum, item) => sum.plus(paidSoFar(item)), d(0));
 }
 
 /** Owed first (oldest spend first, since those have waited longest), then paid (most recently paid first). */

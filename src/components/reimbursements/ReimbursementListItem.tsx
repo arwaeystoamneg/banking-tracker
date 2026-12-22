@@ -9,7 +9,7 @@ import { useReimbursements } from "@/hooks/useReimbursements";
 import { canSettleReimbursements } from "@/lib/auth/permissions";
 import { formatDateForDisplay, formatDateTimeForDisplay } from "@/lib/dates";
 import { formatMoney } from "@/lib/decimal";
-import { describeBacking } from "@/lib/backing";
+import { describeBacking, reimbursementSlips } from "@/lib/backing";
 import type { Reimbursement } from "@/lib/validation/schemas";
 
 export function ReimbursementListItem({ item }: { item: Reimbursement }) {
@@ -17,6 +17,7 @@ export function ReimbursementListItem({ item }: { item: Reimbursement }) {
   const { update } = useReimbursements();
   const [saving, setSaving] = useState(false);
   const paid = item.status === "paid";
+  const partlyPaid = !paid && reimbursementSlips(item).some((slip) => slip.paidAt);
   const filedForSomeoneElse = item.requested_by.trim().toLowerCase() !== item.payee.trim().toLowerCase();
 
   async function markPaid() {
@@ -51,12 +52,12 @@ export function ReimbursementListItem({ item }: { item: Reimbursement }) {
         <p className={`truncate text-xs ${item.backing ? "text-muted" : "text-amber-400/80"}`}>Backers: {describeBacking(item.backing)}</p>
       </Link>
       <div className="flex shrink-0 items-center pr-3">
-        {!paid && canSettleReimbursements(user) ? (
+        {!paid && !partlyPaid && canSettleReimbursements(user) ? (
           <Button variant="secondary" onClick={markPaid} disabled={saving} className="h-10 px-3 text-xs">
             {saving ? "…" : "Mark paid"}
           </Button>
         ) : (
-          <Badge tone={paid ? "accent" : "warning"}>{paid ? "Paid" : "Owed"}</Badge>
+          <Badge tone={paid ? "accent" : "warning"}>{paid ? "Paid" : partlyPaid ? "Partly paid" : "Owed"}</Badge>
         )}
       </div>
     </div>

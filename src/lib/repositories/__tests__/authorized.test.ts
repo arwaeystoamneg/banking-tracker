@@ -339,6 +339,61 @@ describe("reimbursements", () => {
     });
   });
 
+  describe("backer shares", () => {
+    const shiva: AuthUser = { role: "individual", userId: "agni", name: "Shiva Oswal" };
+    const damonPayee: AuthUser = { role: "employee", userId: "dana", name: "Dana Reyes" };
+    const split = () => fixtureRepos({ reimbursements: [owed({ amount: 100, backing: "Ray:50|Shiva Oswal:50" })] });
+
+    it("each backer pays their own share; it's paid once every share is, and undoing one reopens it", async () => {
+      const repos = split();
+      const asShiva = createAuthorizedRepositories(repos, shiva, fullTeam);
+      const half = await asShiva.reimbursements.update("rb1", { backer_paid: "Shiva Oswal@2026-12-22T10:00:00.000Z" }, 1);
+      expect(half).toMatchObject({ status: "owed", paid_at: "" });
+      expect(half.backer_paid).toContain("Shiva Oswal@");
+      // The payee (an employee) can't mark a backer's share; nor can Shiva mark Ray's.
+      await expect(
+        createAuthorizedRepositories(repos, damonPayee, fullTeam).reimbursements.update("rb1", { backer_paid: `${half.backer_paid}|Ray@x` }, 2),
+      ).rejects.toThrow("only mark your own share");
+      const asRay = createAuthorizedRepositories(repos, ray, fullTeam);
+      const full = await asRay.reimbursements.update("rb1", { backer_paid: `${half.backer_paid}|Ray@2026-12-22T11:00:00.000Z` }, 2);
+      expect(full).toMatchObject({ status: "paid", paid_by: "Ray Tang" });
+      expect(full.paid_at).not.toBe("");
+      const reopened = await asShiva.reimbursements.update("rb1", { backer_paid: "Ray@2026-12-22T11:00:00.000Z" }, 3);
+      expect(reopened).toMatchObject({ status: "owed", paid_at: "", paid_by: "", backer_paid: "Ray@2026-12-22T11:00:00.000Z" });
+    });
+
+    it("marking the whole thing paid pays every share, and undoing it clears them", async () => {
+      const repos = split();
+      const asRay = createAuthorizedRepositories(repos, ray, fullTeam);
+      const paid = await asRay.reimbursements.update("rb1", { status: "paid" }, 1);
+      expect(paid.status).toBe("paid");
+      expect(paid.backer_paid).toMatch(/^Ray@.+\|Shiva Oswal@.+$/);
+      const undone = await asRay.reimbursements.update("rb1", { status: "owed" }, 2);
+      expect(undone).toMatchObject({ status: "owed", backer_paid: "", paid_at: "" });
+    });
+
+    it("an unassigned reimbursement has no shares to mark", async () => {
+      const repos = fixtureRepos({ reimbursements: [owed()] });
+      await expect(createAuthorizedRepositories(repos, ray, fullTeam).reimbursements.update("rb1", { backer_paid: "Ray@x" }, 1)).rejects.toThrow(
+        "Set who pays this back",
+      );
+    });
+
+    it("a fully paid one stays paid when its split changes; a partly paid one keeps shares of backers still in it", async () => {
+      const repos = fixtureRepos({
+        reimbursements: [
+          owed({ amount: 100, backing: "Ray:50|Shiva Oswal:50", status: "paid", paid_at: "2026-12-01T00:00:00.000Z", paid_by: "Ray Tang" }),
+          owed({ reimbursement_id: "rb2", amount: 100, backing: "Ray:50|Shiva Oswal:50", backer_paid: "Ray@2026-12-02T00:00:00.000Z" }),
+        ],
+      });
+      const asRay = createAuthorizedRepositories(repos, ray, fullTeam);
+      const stillPaid = await asRay.reimbursements.update("rb1", { backing: "Ray:100" }, 1);
+      expect(stillPaid).toMatchObject({ status: "paid", backer_paid: "Ray@2026-12-01T00:00:00.000Z" });
+      const nowPaid = await asRay.reimbursements.update("rb2", { backing: "Ray:100" }, 1);
+      expect(nowPaid).toMatchObject({ status: "paid", backer_paid: "Ray@2026-12-02T00:00:00.000Z" });
+    });
+  });
+
   it("files for yourself by default and always starts owed", async () => {
     const repos = fixtureRepos({});
     const created = await createAuthorizedRepositories(repos, dana, fullTeam).reimbursements.create(

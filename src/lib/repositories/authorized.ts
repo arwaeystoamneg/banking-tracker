@@ -53,7 +53,7 @@ import {
 import { isSessionOpen, sessionPlayerName } from "@/lib/sessionHelpers";
 import { canMarkPayrollPaid, payrollPeople, sessionEmployee } from "@/lib/payroll";
 import { cardroomYesterday, correctFutureStartDate } from "@/lib/dates";
-import { formatBackerPaid, normalizeBacking, parseBacking, parseBackerPaid } from "@/lib/backing";
+import { formatBackerPaid, normalizeBacking, parseBacking, parseBackerPaid, reimbursementPaidWith, settleReimbursementShares } from "@/lib/backing";
 
 /** The paid check-off (Ray/admin only) and the overtime request/approval. Neither is a normal edit. */
 const PAID_KEYS = ["payroll_paid_at", "payroll_paid_by"];
@@ -656,23 +656,47 @@ export function createAuthorizedRepositories(
           "paid_at",
           "paid_by",
           "backing",
+          "backer_paid",
           ...(isAdmin(user) ? [] : ["requested_by"]),
         ]);
+        const wasPaid = item.status === "paid";
+        const shares = parseBacking("backing" in patch ? patch.backing : item.backing);
 
-        const settling = patch.status !== undefined && patch.status !== item.status;
+        const settling = patch.status !== undefined && patch.status !== item.status && !("backer_paid" in patch);
         if (settling) {
           if (!canSettleReimbursements(user)) {
             throw new AuthorizationError("Only a partner or an admin can mark reimbursements paid");
           }
+          // Paying the whole thing pays every backer's share; undoing it clears them.
+          const now = new Date().toISOString();
           safePatch = {
             ...safePatch,
             ...(patch.status === "paid"
-              ? { status: "paid", paid_at: new Date().toISOString(), paid_by: user.name }
-              : { status: "owed", paid_at: "", paid_by: "" }),
+              ? {
+                  status: "paid",
+                  paid_at: now,
+                  paid_by: user.name,
+                  backer_paid: formatBackerPaid(new Map(shares.map((share) => [share.name.toLowerCase(), { name: share.name, at: now }]))),
+                }
+              : { status: "owed", paid_at: "", paid_by: "", backer_paid: "" }),
+          };
+        } else if ("backer_paid" in patch) {
+          // One backer pays (or un-pays) their own share; a partner, Ray or an admin may mark anyone's.
+          if (shares.length === 0) throw new InputError("Set who pays this back before marking shares paid");
+          const before = parseBackerPaid(reimbursementPaidWith(item, "__none__", false));
+          const after = parseBackerPaid(patch.backer_paid);
+          const changed = [...new Set([...before.keys(), ...after.keys()])].filter((key) => before.has(key) !== after.has(key));
+          const anyone = canSettleReimbursements(user) || canMarkPayrollPaid(user);
+          if (!anyone && (changed.length === 0 || changed.some((key) => !sameIdentity(key, user)))) {
+            throw new AuthorizationError("You can only mark your own share paid");
+          }
+          safePatch = {
+            ...safePatch,
+            ...settleReimbursementShares(item.backing, formatBackerPaid(after), wasPaid, item.paid_at, item.paid_by, user.name),
           };
         }
 
-        const editsDetails = Object.keys(safePatch).some((key) => !["status", "paid_at", "paid_by"].includes(key));
+        const editsDetails = Object.keys(safePatch).some((key) => !["status", "paid_at", "paid_by", "backer_paid"].includes(key));
         if (editsDetails && !canEditReimbursement(user, item)) {
           throw new AuthorizationError(
             item.status === "paid"
@@ -695,8 +719,24 @@ export function createAuthorizedRepositories(
           if (changed) safePatch = { ...safePatch, payee: next.player, payee_id: next.player_id };
         }
 
-        // The split moves who owes, not the amount, so Ray/admin can set it even on a paid reimbursement.
-        if ("backing" in patch) safePatch = { ...safePatch, backing: checkedBacking(patch.backing) };
+        // The split moves who owes, not the amount, so Ray/admin can set it even on a paid reimbursement. Shares
+        // already paid by backers still in the split stay paid.
+        if ("backing" in patch) {
+          const backing = checkedBacking(patch.backing);
+          safePatch = { ...safePatch, backing };
+          if (!settling && !("backer_paid" in patch)) {
+            if (wasPaid) {
+              // Fully paid stays fully paid under the new split.
+              const at = item.paid_at || new Date().toISOString();
+              safePatch = { ...safePatch, backer_paid: formatBackerPaid(new Map(parseBacking(backing).map((share) => [share.name.toLowerCase(), { name: share.name, at }]))) };
+            } else if (item.backer_paid?.trim()) {
+              safePatch = {
+                ...safePatch,
+                ...settleReimbursementShares(backing, item.backer_paid, false, "", "", user.name),
+              };
+            }
+          }
+        }
         return repos.reimbursements.update(id, safePatch, expectedVersion);
       },
       async remove(id: string, expectedVersion: number) {

@@ -426,11 +426,13 @@ export const reimbursementSchema = z
     owner_id: z.string().default(""),
     /** Who pays this back, split like a session's backing (lib/backing.ts). Blank = unassigned. Ray/admin set it. */
     backing: z.string().default(""),
+    /** Which backers have paid their share: "Ray@iso|Shiva Oswal@iso". All paid = status paid. */
+    backer_paid: z.string().default(""),
   })
   .merge(rowVersion);
 export type Reimbursement = z.infer<typeof reimbursementSchema>;
 export const reimbursementCreateSchema = reimbursementSchema
-  .omit({ reimbursement_id: true, _row_version: true, status: true, paid_at: true, paid_by: true })
+  .omit({ reimbursement_id: true, _row_version: true, status: true, paid_at: true, paid_by: true, backer_paid: true })
   .partial({ payee: true, payee_id: true, reason: true, session_id: true, owner_id: true, requested_at: true, backing: true })
   .extend({
     date: inputDate,

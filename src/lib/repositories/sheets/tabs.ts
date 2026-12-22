@@ -235,6 +235,7 @@ export const REIMBURSEMENTS_TAB: TabConfig = {
     "_row_version",
     // Appended: the adapter adds missing headers at the end of an existing sheet.
     "backing",
+    "backer_paid",
   ],
   numberFields: ["amount", "_row_version"],
   nullableNumberFields: [],

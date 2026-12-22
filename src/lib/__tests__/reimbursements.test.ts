@@ -61,3 +61,24 @@ describe("reimbursement totals", () => {
     expect(sorted.map((r) => r.reimbursement_id)).toEqual(["old", "new", "paid"]);
   });
 });
+
+describe("partly paid reimbursements", () => {
+  it("count only the shares not yet paid as owed", async () => {
+    const { reimbursementSchema } = await import("@/lib/validation/schemas");
+    const { stillOwed, totalOwed: owedTotal, totalPaid: paidTotal } = await import("@/lib/reimbursements");
+    const item = reimbursementSchema.parse({
+      reimbursement_id: "r",
+      date: "2026-12-16",
+      payee: "Damon",
+      amount: 1950,
+      requested_by: "Damon",
+      requested_at: "2026-12-16T00:00:00.000Z",
+      backing: "Ray:50|Shiva Oswal:50",
+      backer_paid: "Ray@2026-12-22T00:00:00.000Z",
+      _row_version: 1,
+    });
+    expect(stillOwed(item).toNumber()).toBe(975);
+    expect(owedTotal([item]).toNumber()).toBe(975);
+    expect(paidTotal([item]).toNumber()).toBe(975);
+  });
+});

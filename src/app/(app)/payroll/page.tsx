@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { d, formatMoney, parseMoneyInput, type Decimal } from "@/lib/decimal";
 import { useReimbursements } from "@/hooks/useReimbursements";
-import { paySlips, sortedTotals, splitAmount, UNASSIGNED } from "@/lib/backing";
+import { paySlips, reimbursementSlips, sortedTotals, UNASSIGNED } from "@/lib/backing";
 import { BackerSlips, type BackerRow } from "@/components/payroll/BackerSlips";
 import { ratesFor, sessionPay, totalPay, type PayRates } from "@/lib/overtime";
 import type { PayrollMember } from "@/lib/validation/schemas";
@@ -68,7 +68,7 @@ export default function PayrollPage() {
     const zero = d(0);
     const rows = new Map<string, BackerRow>();
     const rowOf = (name: string) => {
-      if (!rows.has(name)) rows.set(name, { name, wages: zero, owedBack: zero, paid: zero, slips: [] });
+      if (!rows.has(name)) rows.set(name, { name, wages: zero, owedBack: zero, paid: zero, slips: [], reimbSlips: [] });
       return rows.get(name)!;
     };
     for (const summary of summaries) {
@@ -89,7 +89,12 @@ export default function PayrollPage() {
     }
     for (const item of reimbursements) {
       if (item.status !== "owed") continue;
-      for (const [name, piece] of splitAmount(item.amount, item.backing)) rowOf(name).owedBack = rowOf(name).owedBack.plus(piece);
+      for (const slip of reimbursementSlips(item)) {
+        if (slip.paidAt) continue;
+        const row = rowOf(slip.name);
+        row.owedBack = row.owedBack.plus(slip.amount);
+        row.reimbSlips.push({ item, amount: slip.amount });
+      }
     }
     const order = sortedTotals(new Map([...rows.values()].map((row) => [row.name, row.wages.plus(row.owedBack).plus(row.paid)])));
     return order.map(({ name }) => rows.get(name)!);

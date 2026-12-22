@@ -255,7 +255,8 @@ export async function applyFundBacking(trip: string, repos: Repositories, team: 
   const current = updated ? await repos.sessions.list() : sessions;
   let changedReimbursements = 0;
   for (const item of reimbursements) {
-    if (item.status !== "owed" || tripKey(reimbursementTrip(item, current)) !== tripKey(trip)) continue;
+    // A reimbursement someone has already paid part of keeps its split.
+    if (item.status !== "owed" || item.backer_paid?.trim() || tripKey(reimbursementTrip(item, current)) !== tripKey(trip)) continue;
     const backing = tripBackingOn(trip, item.date, record, entries, current, team);
     if (!backing || backing === item.backing) continue;
     await repos.reimbursements.update(item.reimbursement_id, { backing } as never, item._row_version);

@@ -10,8 +10,8 @@ import { useCurrentUser } from "@/components/providers/AuthProvider";
 import { canRequestReimbursement, canSettleReimbursements, sameIdentity } from "@/lib/auth/permissions";
 import { isConfiguredAccountRole, type AuthUser } from "@/lib/auth/types";
 import { compareReimbursements, reimbursementsByPerson, totalOwed, totalPaid, type PersonReimbursements } from "@/lib/reimbursements";
-import { formatMoney, type Decimal } from "@/lib/decimal";
-import { addSplit, sortedTotals, UNASSIGNED } from "@/lib/backing";
+import { d, formatMoney, type Decimal } from "@/lib/decimal";
+import { reimbursementSlips, sortedTotals, UNASSIGNED } from "@/lib/backing";
 import type { Reimbursement } from "@/lib/validation/schemas";
 
 type Filter = "owed" | "paid" | "all";
@@ -38,7 +38,11 @@ export default function ReimbursementsPage() {
   // Who owes the money still owed, by each reimbursement's backers.
   const owedByBacker = useMemo(() => {
     const totals = new Map<string, Decimal>();
-    for (const row of scoped) if (row.status === "owed") addSplit(totals, row.amount, row.backing);
+    // Only shares not yet paid: a backer who paid their part of a reimbursement no longer owes it.
+    for (const row of scoped) {
+      if (row.status !== "owed") continue;
+      for (const slip of reimbursementSlips(row)) if (!slip.paidAt) totals.set(slip.name, (totals.get(slip.name) ?? d(0)).plus(slip.amount));
+    }
     return sortedTotals(totals);
   }, [scoped]);
 

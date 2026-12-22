@@ -150,3 +150,59 @@ export function paySlips(
     paidAt: name === UNASSIGNED || legacyPaid ? session.payroll_paid_at : (paid.get(name.toLowerCase())?.at ?? ""),
   }));
 }
+
+type SlippedReimbursement = { amount: number; backing: string; backer_paid?: string; status: string; paid_at: string };
+
+/** Who has paid their share of a reimbursement. One paid as a whole before shares existed counts every share paid. */
+function reimbursementPaidMap(item: SlippedReimbursement): Map<string, { name: string; at: string }> {
+  const paid = parseBackerPaid(item.backer_paid);
+  if (paid.size === 0 && item.status === "paid") {
+    for (const share of parseBacking(item.backing)) paid.set(share.name.toLowerCase(), { name: share.name, at: item.paid_at || "paid" });
+  }
+  return paid;
+}
+
+/**
+ * One slip per backer for a reimbursement: their share and whether they've paid it. An unassigned reimbursement
+ * is one slip, paid when the reimbursement is.
+ */
+export function reimbursementSlips(item: SlippedReimbursement): PaySlip[] {
+  const paid = reimbursementPaidMap(item);
+  return [...splitAmount(item.amount, item.backing).entries()].map(([name, amount]) => ({
+    name,
+    amount,
+    paidAt: name === UNASSIGNED ? (item.status === "paid" ? item.paid_at || "paid" : "") : (paid.get(name.toLowerCase())?.at ?? ""),
+  }));
+}
+
+/** The reimbursement's `backer_paid` after one backer pays (or un-pays) their share. */
+export function reimbursementPaidWith(item: SlippedReimbursement, name: string, paid: boolean, at = new Date().toISOString()): string {
+  const map = reimbursementPaidMap(item);
+  if (paid) map.set(name.toLowerCase(), { name, at });
+  else map.delete(name.toLowerCase());
+  return formatBackerPaid(map);
+}
+
+/**
+ * Settles a reimbursement from its shares: only backers still in the split count, and it's paid once every one of
+ * them has paid. Returns the fields to store.
+ */
+export function settleReimbursementShares(
+  backing: string,
+  backerPaid: string,
+  wasPaid: boolean,
+  paidAt: string,
+  paidBy: string,
+  by: string,
+): { backer_paid: string; status: "owed" | "paid"; paid_at: string; paid_by: string } {
+  const names = parseBacking(backing).map((share) => share.name.toLowerCase());
+  const paid = parseBackerPaid(backerPaid);
+  for (const key of [...paid.keys()]) if (!names.includes(key)) paid.delete(key);
+  const all = names.length > 0 && names.every((name) => paid.has(name));
+  return {
+    backer_paid: formatBackerPaid(paid),
+    status: all ? "paid" : "owed",
+    paid_at: all ? (wasPaid && paidAt ? paidAt : new Date().toISOString()) : "",
+    paid_by: all ? (wasPaid && paidBy ? paidBy : by) : "",
+  };
+}

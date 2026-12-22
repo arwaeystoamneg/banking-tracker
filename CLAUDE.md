@@ -247,7 +247,11 @@ update a session; only the logger or admin may change who played. Stats group by
 requested_by · requested_at · owner_id`
 
 `payee` is who is owed; `requested_by` is who filed it. New rows are always `owed`; only individuals and admin
-mark them paid (the server stamps `paid_by`/`paid_at`). The filer, the payee, and admin edit while owed; paid
+mark them paid (the server stamps `paid_by`/`paid_at`). Shares (2026-12-22): `backer_paid` (`Name@iso|…`, appended column) records which
+backers have paid their share; each backer marks only their own (partners/Ray/admin any), the row becomes `paid` when
+every backer in `backing` has, and undoing one reopens it. Marking the whole row paid pays every share; undo clears them.
+Totals count only unpaid shares (`stillOwed`). A fully paid row stays paid when its split changes; a partly paid one keeps
+the shares of backers still in it and is skipped by trip/fund re-splitting. The filer, the payee, and admin edit while owed; paid
 rows are locked except to admin. Not part of P&L math.
 
 **`Loans`** — money lent between people; balances are derived, never stored
