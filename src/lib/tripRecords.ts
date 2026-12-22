@@ -4,7 +4,9 @@ import type { z } from "zod";
 import type { CrudRepository } from "@/lib/repositories/types";
 import type { Repositories } from "@/lib/repositories/types";
 import type { TeamMember } from "@/lib/auth/types";
-import type { Session } from "@/lib/validation/schemas";
+import type { Reimbursement, Session } from "@/lib/validation/schemas";
+import { normalizePersonKey, canonicalPerson } from "@/lib/names";
+import { sessionPlayerName } from "@/lib/sessionHelpers";
 import { parseBacking } from "@/lib/backing";
 import {
   fundEntrySchema,
@@ -186,29 +188,92 @@ function anySlipPaid(session: Session): boolean {
   return Boolean(session.payroll_paid_at || session.backer_paid?.trim());
 }
 
+const personKeyOf = (name: string) => normalizePersonKey(canonicalPerson(name));
+
 /**
- * When the fund backs this trip, sets every unpaid session's backers to the owners' shares when it started, so
- * pay slips go to the owners. Sessions with a slip already paid are left alone. Returns how many changed.
+ * Which trip a reimbursement belongs to: the trip of the session it was filed against, or else the trip the
+ * payee was on that day (a trip of theirs whose sessions span the date). "" when it belongs to none.
  */
-export async function applyFundBacking(trip: string, repos: Repositories, team: TeamMember[]): Promise<{ updated: number; skippedPaid: number }> {
+export function reimbursementTrip(item: Pick<Reimbursement, "session_id" | "payee" | "payee_id" | "date">, sessions: Session[]): string {
+  if (item.session_id) {
+    const linked = sessions.find((session) => session.session_id === item.session_id);
+    return (linked?.trip ?? "").trim();
+  }
+  const payee = personKeyOf(item.payee);
+  const spans = new Map<string, { name: string; first: string; last: string }>();
+  for (const session of sessions) {
+    const trip = (session.trip ?? "").trim();
+    if (!trip) continue;
+    const mine = item.payee_id && session.player_id ? session.player_id === item.payee_id : personKeyOf(sessionPlayerName(session)) === payee;
+    if (!mine) continue;
+    const span = spans.get(tripKey(trip)) ?? { name: trip, first: session.date, last: session.date };
+    if (session.date < span.first) span.first = session.date;
+    if (session.date > span.last) span.last = session.date;
+    spans.set(tripKey(trip), span);
+  }
+  const hit = [...spans.values()].filter((span) => item.date >= span.first && item.date <= span.last);
+  return hit.length === 1 ? hit[0].name : "";
+}
+
+/** The trip's backer split on a date: the fund's owners if it backs the trip and has any, else the split all its sessions share. */
+function tripBackingOn(trip: string, date: string, record: TripRecord | null, entries: FundEntry[], sessions: Session[], team: TeamMember[]): string {
+  if (record?.fund_backs) {
+    const probe = { session_id: "__probe__", date, time_in: "23:59", trip, buy_in: 0, buy_out: null } as unknown as Session;
+    const fromFund = fundBackingFor(trip, entries, [...sessions, probe], team).get("__probe__");
+    if (fromFund) return fromFund;
+  }
+  const splits = new Set(sessions.filter((session) => tripKey(session.trip ?? "") === tripKey(trip)).map((session) => session.backing ?? ""));
+  return splits.size === 1 ? [...splits][0] : "";
+}
+
+/**
+ * Brings a trip's backers up to date: when its fund backs it, every unpaid session gets the owners' shares when
+ * it started (so pay slips go to them); and every still-owed reimbursement that belongs to the trip gets the
+ * trip's split on its date (the owners', or the split its sessions share). Paid sessions and paid
+ * reimbursements keep their backers. Returns how many changed.
+ */
+export async function applyFundBacking(trip: string, repos: Repositories, team: TeamMember[]): Promise<{ updated: number; skippedPaid: number; reimbursements: number }> {
   const record = await getTripRecord(trip);
-  if (!record?.fund_backs) return { updated: 0, skippedPaid: 0 };
-  const [entries, sessions] = await Promise.all([listFundEntries(trip), repos.sessions.list()]);
-  const wanted = fundBackingFor(trip, entries, sessions, team);
+  const [entries, sessions, reimbursements] = await Promise.all([listFundEntries(trip), repos.sessions.list(), repos.reimbursements.list()]);
   let updated = 0;
   let skippedPaid = 0;
-  for (const session of sessions) {
-    const backing = wanted.get(session.session_id);
-    if (!backing || tripKey(session.trip ?? "") !== tripKey(trip)) continue;
-    if (anySlipPaid(session)) {
-      if (backing !== session.backing) skippedPaid += 1;
-      continue;
+  if (record?.fund_backs) {
+    const wanted = fundBackingFor(trip, entries, sessions, team);
+    for (const session of sessions) {
+      const backing = wanted.get(session.session_id);
+      if (!backing || tripKey(session.trip ?? "") !== tripKey(trip)) continue;
+      if (anySlipPaid(session)) {
+        if (backing !== session.backing) skippedPaid += 1;
+        continue;
+      }
+      if (backing === session.backing) continue;
+      await repos.sessions.update(session.session_id, { backing } as never, session._row_version);
+      updated += 1;
     }
-    if (backing === session.backing) continue;
-    await repos.sessions.update(session.session_id, { backing } as never, session._row_version);
-    updated += 1;
   }
-  return { updated, skippedPaid };
+  // Reimbursements read the sessions as they are now (including any backers just set above).
+  const current = updated ? await repos.sessions.list() : sessions;
+  let changedReimbursements = 0;
+  for (const item of reimbursements) {
+    if (item.status !== "owed" || tripKey(reimbursementTrip(item, current)) !== tripKey(trip)) continue;
+    const backing = tripBackingOn(trip, item.date, record, entries, current, team);
+    if (!backing || backing === item.backing) continue;
+    await repos.reimbursements.update(item.reimbursement_id, { backing } as never, item._row_version);
+    changedReimbursements += 1;
+  }
+  return { updated, skippedPaid, reimbursements: changedReimbursements };
+}
+
+/** The backers a new reimbursement gets from the trip it belongs to, or "" (callers treat any failure as ""). */
+export async function tripBackingForReimbursement(
+  item: Pick<Reimbursement, "session_id" | "payee" | "payee_id" | "date">,
+  sessions: Session[],
+  team: TeamMember[],
+): Promise<string> {
+  const trip = reimbursementTrip(item, sessions);
+  if (!trip) return "";
+  const [record, entries] = await Promise.all([getTripRecord(trip), listFundEntries(trip)]);
+  return tripBackingOn(trip, item.date, record, entries, sessions, team);
 }
 
 /**

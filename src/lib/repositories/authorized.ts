@@ -623,8 +623,23 @@ export function createAuthorizedRepositories(
           stamped.requested_by,
         );
         if (!payee.player) throw new InputError("Who is owed is required");
+        // With no split given, it takes the backers of the trip it belongs to (the session it's filed against, or
+        // the payee's trip that day). Never throws: a failed lookup only leaves it unassigned.
+        let backing = "backing" in fields ? (fields.backing ?? "") : "";
+        if (!backing) {
+          try {
+            const { tripBackingForReimbursement } = await import("@/lib/tripRecords");
+            backing = await tripBackingForReimbursement(
+              { session_id: data.session_id ?? "", payee: payee.player, payee_id: payee.player_id, date: data.date },
+              await repos.sessions.list(),
+              team,
+            );
+          } catch {
+            backing = "";
+          }
+        }
         // A new reimbursement is always owed; only a settle (update) can mark it paid.
-        return repos.reimbursements.create({ ...stamped, payee: payee.player, payee_id: payee.player_id }, id);
+        return repos.reimbursements.create({ ...stamped, payee: payee.player, payee_id: payee.player_id, ...(backing ? { backing } : {}) }, id);
       },
       async update(id: string, patch: ReimbursementPatch, expectedVersion: number) {
         const item = await requiredReimbursement(repos, id);

@@ -66,6 +66,7 @@ export function TripFund({ trip }: { trip: string }) {
   const describe = (result: BackingResult | null | undefined) =>
     result
       ? `${result.updated} session${result.updated === 1 ? "" : "s"} now backed by the owners' shares` +
+        (result.reimbursements ? `, ${result.reimbursements} reimbursement${result.reimbursements === 1 ? "" : "s"} too` : "") +
         (result.skippedPaid ? `; ${result.skippedPaid} with a slip already paid kept their backers.` : ".")
       : "";
 
@@ -233,7 +234,7 @@ export function TripFund({ trip }: { trip: string }) {
             <span className="text-sm text-foreground">
               Owners back this trip&apos;s sessions
               <span className="block text-xs text-muted">
-                Each unpaid session&apos;s backers become the owners&apos; shares when it started, so Damon&apos;s pay slips go to them (Pay → By backer). New
+                Each unpaid session&apos;s backers become the owners&apos; shares when it started, so Damon&apos;s pay slips go to them (Pay → By backer). Owed reimbursements on the trip follow the same shares. New
                 sessions get them too. Sessions with a slip already paid keep their backers.
               </span>
             </span>

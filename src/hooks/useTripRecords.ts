@@ -14,6 +14,8 @@ async function getJson<T>(url: string): Promise<T> {
 export interface BackingResult {
   updated: number;
   skippedPaid: number;
+  /** Owed reimbursements on the trip whose backers were brought in line. */
+  reimbursements?: number;
 }
 
 async function send<T = unknown>(url: string, method: string, body?: unknown): Promise<T> {

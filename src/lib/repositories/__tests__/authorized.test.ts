@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { applyFundBacking, setTripStoresForTests } from "@/lib/tripRecords";
+import type { FundEntry, TripRecord } from "@/lib/tripFund";
 import { createAuthorizedRepositories, resolveSessionPlayer } from "@/lib/repositories/authorized";
 import { ConflictError, type CrudRepository, type Repositories } from "@/lib/repositories/types";
 import { toAppendOnly, toLossReportRepository } from "@/lib/repositories/appendOnly";
@@ -297,6 +299,45 @@ describe("reimbursements", () => {
       ...overrides,
     });
   }
+
+  describe("trip backers", () => {
+    afterEach(() => setTripStoresForTests(undefined));
+    const onTrip = (id: string, date: string, backing = "Ray:50|Shiva Oswal:50") =>
+      sessionSchema.parse({ ...session, session_id: id, date, player: "Dana Reyes", player_id: "dana", logged_by: "Dana Reyes", owner_id: "dana", buy_out: 1200, time_out: "12:00", trip: "Vegas", backing });
+    const stores = (trips: TripRecord[], fund: FundEntry[]) =>
+      setTripStoresForTests({ trips: memoryRepo(trips, "trip_key") as never, fund: memoryRepo(fund, "entry_id") as never });
+    const fundRow = (person: string, person_id: string, amount: number): FundEntry => ({
+      entry_id: `tf_${person_id}`, trip: "Vegas", date: "2026-10-17", kind: "contribution", person, person_id, amount,
+      category: "", note: "", recorded_by: "Ray", recorded_at: `2026-10-17T00:00:0${amount % 7}Z`, status: "", _row_version: 1,
+    });
+
+    it("a reimbursement filed during the payee's trip takes the trip's split; outside it stays unassigned", async () => {
+      stores([], []);
+      const repos = fixtureRepos({ sessions: [onTrip("v1", "2026-10-18"), onTrip("v2", "2026-10-22")] });
+      const auth = createAuthorizedRepositories(repos, dana, fullTeam);
+      const during = await auth.reimbursements.create({ date: "2026-10-20", amount: 40, requested_by: "x", reason: "Gas" }, "rb_in");
+      expect(during.backing).toBe("Ray:50|Shiva Oswal:50");
+      const after = await auth.reimbursements.create({ date: "2026-10-25", amount: 40, requested_by: "x", reason: "Gas" }, "rb_out");
+      expect(after.backing ?? "").toBe("");
+    });
+
+    it("when the fund backs the trip, owed reimbursements follow the owners' shares and paid ones are left alone", async () => {
+      stores(
+        [{ trip_key: "vegas", name: "Vegas", started_on: "2026-10-17", started_by: "Ray", started_at: "", fund_backs: true, _row_version: 1 }],
+        [fundRow("Ray", "ray", 6000), fundRow("Shiva Oswal", "agni", 4000)],
+      );
+      const repos = fixtureRepos({
+        sessions: [onTrip("v1", "2026-10-18"), onTrip("v2", "2026-10-22")],
+        reimbursements: [owed({ date: "2026-10-19" }), owed({ reimbursement_id: "rb_paid", date: "2026-10-19", status: "paid", paid_at: "x", paid_by: "Ray" })],
+      });
+      const result = await applyFundBacking("Vegas", createAuthorizedRepositories(repos, ray, fullTeam), fullTeam);
+      expect(result).toMatchObject({ updated: 2, reimbursements: 1 });
+      const rows = await repos.reimbursements.list();
+      expect(rows.find((r) => r.reimbursement_id === "rb1")?.backing).toBe("Ray:60|Shiva Oswal:40");
+      expect(rows.find((r) => r.reimbursement_id === "rb_paid")?.backing).toBe("");
+      expect((await repos.sessions.list()).map((s) => s.backing)).toEqual(["Ray:60|Shiva Oswal:40", "Ray:60|Shiva Oswal:40"]);
+    });
+  });
 
   it("files for yourself by default and always starts owed", async () => {
     const repos = fixtureRepos({});
