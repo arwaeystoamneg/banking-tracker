@@ -98,7 +98,7 @@ export function RoomColorEditor() {
   );
 }
 
-/** Ray or admin marks a session's cardroom, its trip, and whether it was Ray sponsored only. */
+/** Ray or admin marks a session's cardroom, its trip, and whether it was Ray sponsored only; the player tags just the room on their own unpaid session. */
 export function SessionTagEditor({ session }: { session: Session }) {
   const user = useCurrentUser();
   const { sessions, update } = useSessions();
@@ -107,9 +107,12 @@ export function SessionTagEditor({ session }: { session: Session }) {
   const [editingColors, setEditingColors] = useState(false);
   const { startedTrips } = useStartedTrips();
   const names = useMemo(() => withStartedTrips(tripNames(sessions), startedTrips), [sessions, startedTrips]);
-  if (!canMarkPayrollPaid(user)) return null;
+  const approver = canMarkPayrollPaid(user);
   const current = sessionCardroom(session.casino);
   const otherRoom = current && !TAG_CARDROOMS.includes(current) ? current : "";
+  // The player (or whoever logged it) tags the room on their own session until it's paid, like the game.
+  const ownRoomOnly = !approver && ownsSession(user, session) && !session.payroll_paid_at;
+  if (!approver && !ownRoomOnly) return null;
 
   async function save(patch: Marks) {
     setSaving(true);
@@ -121,6 +124,19 @@ export function SessionTagEditor({ session }: { session: Session }) {
     } finally {
       setSaving(false);
     }
+  }
+
+  if (ownRoomOnly) {
+    return (
+      <section className="space-y-3 rounded-2xl border border-border bg-surface px-4 py-3 text-sm">
+        <div>
+          <p className="font-medium text-foreground">Cardroom</p>
+          <p className="text-xs text-muted">Where you played · tap again to clear{otherRoom ? ` · now ${otherRoom}` : ""}</p>
+        </div>
+        <CardroomPicker current={current} onPick={(room) => save({ casino: room })} disabled={saving} />
+        {error ? <p className="text-xs text-red-400">{error}</p> : null}
+      </section>
+    );
   }
 
   return (

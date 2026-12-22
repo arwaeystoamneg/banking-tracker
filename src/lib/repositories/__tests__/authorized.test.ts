@@ -762,6 +762,22 @@ describe("overtime requests", () => {
     expect(own.game_id).toBe("gm_baccarat");
   });
 
+  it("the player tags the cardroom on their own session until it's fully paid, even with one backer's slip paid", async () => {
+    const repos = fixtureRepos({
+      sessions: [
+        played({ payroll_paid_at: "2026-10-25" }),
+        played({ session_id: "o2", backing: "Ray:50|Shiva Oswal:50", backer_paid: "Ray@2026-12-22T01:47:24.308Z" }),
+      ],
+    });
+    const damon = createAuthorizedRepositories(repos, damonUser, roster);
+    const own = await damon.sessions.update("o2", { casino: "M8trix" }, 1);
+    expect(own).toMatchObject({ casino: "M8trix", backer_paid: "Ray@2026-12-22T01:47:24.308Z" });
+    await expect(damon.sessions.update("o1", { casino: "Bay 101" }, 1)).rejects.toThrow("has been paid");
+    await expect(createAuthorizedRepositories(repos, dana, roster).sessions.update("o2", { casino: "Bay 101" }, own._row_version)).rejects.toThrow(
+      "Only the person who logged this session",
+    );
+  });
+
   it("only Ray or admin sets a session's backers, on any session, and a split must add to 100%", async () => {
     const repos = fixtureRepos({ sessions: [played({ payroll_paid_at: "2026-10-25" })] });
     await expect(createAuthorizedRepositories(repos, damonUser, roster).sessions.update("o1", { backing: "Damon:100" }, 1)).rejects.toThrow(
