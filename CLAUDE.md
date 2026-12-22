@@ -188,7 +188,7 @@ decline; approved sessions pay at the overtime rate; nothing changes once paid. 
 rule and no double time.
 `ray_sponsored` (TRUE/blank) is a display tag, "Ray sponsored only", that only Ray/admin can toggle (on any
 session, paid or not); it never affects pay. New sessions always start untagged. On the session page Ray/admin
-also tag the cardroom (`casino`) with one tap: the Bay Area rooms (M8trix, Artichoke Joe's, Oaks, Bay 101) or
+(and the player, on their own unpaid session, since 2026-12-22) also tag the cardroom (`casino`) with one tap: the Bay Area rooms (M8trix, Artichoke Joe's, Oaks, Bay 101) or
 the LA rooms (Hollywood Park, Bicycle, Commerce, Hustler, Gardens), listed in `TAG_CARDROOM_AREAS` in `names.ts`, again on anyone's session; it shows as a tag beside the session.
 
 `game_id` (the game banked) is set on the session page ("Game" chips, one per Games-tab name) or with Select → Set game on
@@ -228,6 +228,10 @@ anything else. `fund_backs` on: each unpaid session of the trip gets backers = o
 reuse the sheet's spelling, e.g. "Ray"), so pay slips go to the owners; reapplied after every fund change by Ray/admin, on
 toggle, via "Update backers now", and for auto-added new sessions (inside autoTripFor's try/catch, never blocking a save).
 Sessions with any slip paid keep their backers. Server-only stores (`src/lib/tripRecords.ts`), never the offline queue.
+Reimbursements follow their trip (2026-12-22): a reimbursement belongs to the trip of the session it's filed against, or
+else the payee's trip whose session dates span its date (`reimbursementTrip`). New ones with no split take that trip's
+backers (fund owners' shares that day if the fund backs it, else the split all its sessions share), inside a try/catch
+in `reimbursements.create`; applying fund backing also updates the trip's owed reimbursements (paid ones keep theirs).
 
 Room colors live in the `RoomColors` tab (room, color hex, updated_by). Everyone reads them via
 `/api/room-colors`; only Ray/admin set them (session page → Cardroom → "Room colors"). They're kept out of the
