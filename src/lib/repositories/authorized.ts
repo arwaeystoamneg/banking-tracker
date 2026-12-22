@@ -166,6 +166,8 @@ async function autoTripFor(
   repos: Repositories,
   player: string,
   date: string,
+  newSession?: { session_id: string; time_in: string },
+  team: TeamMember[] = [],
 ): Promise<{ trip: string; backing: string; payRate: { pay_rate: number | null; pay_rate_ot: number | null } | null }> {
   const none = { trip: "", backing: "", payRate: null };
   try {
@@ -177,7 +179,17 @@ async function autoTripFor(
     const tripKey = row.trip.trim().toLowerCase();
     const onTrip = (await repos.sessions.list()).filter((session) => (session.trip ?? "").trim().toLowerCase() === tripKey);
     const splits = new Set(onTrip.map((session) => session.backing ?? ""));
-    const backing = splits.size === 1 ? [...splits][0] : "";
+    let backing = splits.size === 1 ? [...splits][0] : "";
+    // A trip its fund backs: the new session is backed by the fund's owners in their shares right now.
+    if (newSession) {
+      try {
+        const { fundBackingForNewSession } = await import("@/lib/tripRecords");
+        const fromFund = await fundBackingForNewSession(row.trip, { ...newSession, date }, onTrip, team);
+        if (fromFund) backing = fromFund;
+      } catch {
+        // No fund split: keep the trip's shared split.
+      }
+    }
     // Likewise the trip's pay rate, when every session on it has the same one.
     const rates = new Set(onTrip.map((session) => `${session.pay_rate ?? ""}|${session.pay_rate_ot ?? ""}`));
     const [base, ot] = rates.size === 1 ? [...rates][0].split("|") : ["", ""];
@@ -366,7 +378,7 @@ export function createAuthorizedRepositories(
         if (!isSessionOpen(candidate) && candidate.rounds_banked !== null && candidate.coverage_pct === null) {
           throw new InputError("Round totals need coverage data");
         }
-        const auto = await autoTripFor(repos, withPlayer.player || stamped.logged_by, withPlayer.date);
+        const auto = await autoTripFor(repos, withPlayer.player || stamped.logged_by, withPlayer.date, { session_id: id ?? "new", time_in: withPlayer.time_in }, team);
         return repos.sessions.create(
           auto.trip
             ? { ...withPlayer, trip: auto.trip, ...(auto.backing ? { backing: auto.backing } : {}), ...(auto.payRate ?? {}) }

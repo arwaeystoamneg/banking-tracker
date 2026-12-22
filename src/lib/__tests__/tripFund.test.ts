@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fundEntryCreateSchema, fundRequestText, settleUpRefunds, summarizeFund, type FundEntry, type FundKind } from "@/lib/tripFund";
+import { fundEntryCreateSchema, fundLedger, fundRequestText, settleUpRefunds, sharesAsBacking, summarizeFund, type FundEntry, type FundKind } from "@/lib/tripFund";
 import { withStartedTrips } from "@/lib/trips";
 
 let n = 0;
@@ -17,6 +17,7 @@ function entry(kind: FundKind, amount: number, person = "", extra: Partial<FundE
     note: "",
     recorded_by: "Ray Tang",
     recorded_at: `2026-12-16T00:00:${String(n).padStart(2, "0")}Z`,
+    status: "",
     _row_version: 1,
     ...extra,
   };
@@ -70,6 +71,50 @@ describe("trip fund", () => {
     expect(fundEntryCreateSchema.safeParse({ ...base, kind: "contribution" }).success).toBe(false);
     expect(fundEntryCreateSchema.safeParse({ ...base, kind: "payout" }).success).toBe(true);
     expect(fundEntryCreateSchema.safeParse({ ...base, kind: "payout", amount: 0 }).success).toBe(false);
+  });
+
+  it("a later contributor buys in at the fund's value then, so earlier wins stay with the earlier owners", () => {
+    const entries = [entry("contribution", 10000, "Ray", { date: "2026-10-01" }), entry("contribution", 10000, "Shiva", { date: "2026-10-10" })];
+    const sessions = [
+      { session_id: "s1", date: "2026-10-02", time_in: "18:00", result: 10000 }, // Ray alone: fund 20k
+      { session_id: "s2", date: "2026-10-11", time_in: "18:00", result: 6000 }, // after Shiva's 10k buys 1/3
+      { session_id: "s3", date: "2026-10-12", time_in: "18:00", result: null }, // open
+    ];
+    const { summary, snapshots } = fundLedger(entries, sessions);
+    expect(summary.balance.toNumber()).toBe(36000);
+    const ray = summary.members.find((m) => m.name === "Ray")!;
+    const shiva = summary.members.find((m) => m.name === "Shiva")!;
+    expect(ray.share.toFixed(4)).toBe("0.6667");
+    expect(ray.dueBack.toFixed(2)).toBe("24000.00");
+    expect(shiva.dueBack.toFixed(2)).toBe("12000.00");
+    expect(shiva.gain.toFixed(2)).toBe("2000.00");
+    expect(snapshots.get("s1")).toEqual([{ key: "ray", name: "Ray", pct: 100 }]);
+    expect(sharesAsBacking(snapshots.get("s2")!)).toBe("Ray:66.67|Shiva:33.33");
+    expect(sharesAsBacking(snapshots.get("s3")!, (s) => (s.key === "ray" ? "Ray" : "Shiva Oswal"))).toBe("Ray:66.67|Shiva Oswal:33.33");
+  });
+
+  it("closing out returns each owner's worth and leaves nothing", () => {
+    const entries = [entry("contribution", 10000, "Ray", { date: "2026-10-21" }), entry("contribution", 10000, "Shiva", { date: "2026-10-21" })];
+    const sessions = [{ session_id: "a", date: "2026-10-22", time_in: "12:00", result: 16788 }];
+    const refunds = settleUpRefunds(summarizeFund(entries, sessions));
+    expect(refunds.map((r) => r.amount.toNumber())).toEqual([18394, 18394]);
+    const closed = summarizeFund([...entries, ...refunds.map((r) => entry("refund", r.amount.toNumber(), r.name, { date: "2026-11-17" }))], sessions);
+    expect(closed.balance.toNumber()).toBe(0);
+    expect(closed.members.every((m) => m.share.isZero())).toBe(true);
+  });
+
+  it("a fund that went below zero restarts with the new money, and its old owners owe the shortfall", () => {
+    const entries = [entry("contribution", 1000, "A", { date: "2026-10-01" }), entry("contribution", 500, "B", { date: "2026-10-05" })];
+    const s = summarizeFund(entries, [{ session_id: "x", date: "2026-10-02", time_in: "10:00", result: -1300 }]);
+    expect(s.members.find((m) => m.name === "A")!.shortfall.toNumber()).toBe(300);
+    expect(s.members.find((m) => m.name === "B")!.share.toNumber()).toBe(1);
+  });
+
+  it("a contribution waiting for confirmation doesn't count", () => {
+    const s = summarizeFund([entry("contribution", 1000, "A"), entry("contribution", 1000, "B", { status: "pending" })]);
+    expect(s.balance.toNumber()).toBe(1000);
+    expect(s.pending).toHaveLength(1);
+    expect(s.members.find((m) => m.name === "A")!.share.toNumber()).toBe(1);
   });
 
   it("started trips with no sessions are pickable, without duplicates", () => {

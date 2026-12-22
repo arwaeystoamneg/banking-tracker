@@ -2,6 +2,7 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
+import { refreshTabCache } from "@/offline/cache";
 import type { FundEntry, FundEntryCreate, TripRecord } from "@/lib/tripFund";
 
 async function getJson<T>(url: string): Promise<T> {
@@ -10,12 +11,20 @@ async function getJson<T>(url: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-async function send(url: string, method: string, body: unknown): Promise<void> {
-  const res = await fetch(url, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  if (!res.ok) {
-    const data = (await res.json().catch(() => null)) as { message?: string } | null;
-    throw new Error(data?.message ?? "Couldn't save that. Check your connection and try again.");
-  }
+export interface BackingResult {
+  updated: number;
+  skippedPaid: number;
+}
+
+async function send<T = unknown>(url: string, method: string, body?: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method,
+    headers: { "content-type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const data = (await res.json().catch(() => null)) as (T & { message?: string }) | null;
+  if (!res.ok) throw new Error(data?.message ?? "Couldn't save that. Check your connection and try again.");
+  return data as T;
 }
 
 /** Trips Ray started by name. Online only; offline it's just empty and trips come from sessions as before. */
@@ -29,7 +38,16 @@ export function useStartedTrips() {
     },
     [queryClient],
   );
-  return { startedTrips: query.data ?? [], isLoading: query.isLoading, startTrip };
+  /** Ray or admin: the fund's owners back this trip's unpaid sessions (on) or not (off). */
+  const setFundBacks = useCallback(
+    async (name: string, on: boolean): Promise<BackingResult | null> => {
+      const res = await send<{ backing: BackingResult | null }>("/api/trips", "POST", { name, fund_backs: on });
+      await queryClient.invalidateQueries({ queryKey: ["started-trips"] });
+      return res.backing;
+    },
+    [queryClient],
+  );
+  return { startedTrips: query.data ?? [], isLoading: query.isLoading, startTrip, setFundBacks };
 }
 
 export function useTripFund(trip: string) {
@@ -40,20 +58,26 @@ export function useTripFund(trip: string) {
     queryFn: () => getJson<FundEntry[]>(`/api/trip-fund?trip=${encodeURIComponent(trip)}`),
     staleTime: 10_000,
   });
-  const refresh = () => queryClient.invalidateQueries({ queryKey: key });
-  const add = async (entries: FundEntryCreate[]) => {
+  const refresh = async () => {
+    await queryClient.invalidateQueries({ queryKey: key });
+    // Backers may have changed on the trip's sessions: pull them so the Pay tab's slips match.
+    await refreshTabCache("sessions").catch(() => undefined);
+  };
+  const run = async <T,>(work: () => Promise<T>): Promise<T> => {
     try {
-      await send("/api/trip-fund", "POST", entries);
+      return await work();
     } finally {
       await refresh();
     }
   };
-  const remove = async (entry: FundEntry) => {
-    try {
-      await send(`/api/trip-fund/${encodeURIComponent(entry.entry_id)}`, "DELETE", { expectedVersion: entry._row_version });
-    } finally {
-      await refresh();
-    }
+  return {
+    entries: query.data ?? [],
+    isLoading: query.isLoading,
+    error: query.error,
+    add: (entries: FundEntryCreate[]) => run(() => send<{ backing: BackingResult[] }>("/api/trip-fund", "POST", entries)),
+    confirm: (entry: FundEntry) => run(() => send(`/api/trip-fund/${encodeURIComponent(entry.entry_id)}`, "PATCH")),
+    remove: (entry: FundEntry) =>
+      run(() => send(`/api/trip-fund/${encodeURIComponent(entry.entry_id)}`, "DELETE", { expectedVersion: entry._row_version })),
+    applyBacking: () => run(() => send<BackingResult>("/api/trip-fund/apply", "POST", { trip })),
   };
-  return { entries: query.data ?? [], isLoading: query.isLoading, error: query.error, add, remove };
 }

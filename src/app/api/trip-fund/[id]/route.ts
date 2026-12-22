@@ -2,23 +2,46 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { apiError } from "@/lib/api/respond";
 import { AuthorizationError, requireCurrentUser } from "@/lib/auth/session";
+import { sameIdentity } from "@/lib/auth/permissions";
 import { canMarkPayrollPaid } from "@/lib/payroll";
 import { NotFoundError } from "@/lib/repositories/types";
-import { getFundEntry, removeFundEntry } from "@/lib/tripRecords";
+import { confirmFundEntry, getFundEntry, removeFundEntry } from "@/lib/tripRecords";
+import { refreshFundBacking } from "@/lib/api/tripFundAccess";
 
 export const dynamic = "force-dynamic";
 
-/** Ray or admin deletes a fund entry made by mistake. */
-export async function DELETE(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+type Params = { params: Promise<{ id: string }> };
+
+/** Ray or admin confirms a contribution someone sent in (the money arrived), so it counts. */
+export async function PATCH(_request: NextRequest, { params }: Params) {
   try {
     const user = await requireCurrentUser();
-    if (!canMarkPayrollPaid(user)) throw new AuthorizationError("Only Ray or an admin can change a trip fund");
+    if (!canMarkPayrollPaid(user)) throw new AuthorizationError("Only Ray or an admin can confirm money arrived");
+    const { id } = await params;
+    const entry = await getFundEntry(id);
+    if (!entry) throw new NotFoundError("TripFund", id);
+    const saved = entry.status === "pending" ? await confirmFundEntry(entry) : entry;
+    const backing = await refreshFundBacking(entry.trip, user);
+    return NextResponse.json({ saved, backing });
+  } catch (err) {
+    return apiError(err);
+  }
+}
+
+/** Ray or admin deletes an entry made by mistake; anyone can take back their own unconfirmed contribution. */
+export async function DELETE(request: NextRequest, { params }: Params) {
+  try {
+    const user = await requireCurrentUser();
     const { id } = await params;
     const { expectedVersion } = z.object({ expectedVersion: z.number().int().positive() }).parse(await request.json());
     const entry = await getFundEntry(id);
     if (!entry) throw new NotFoundError("TripFund", id);
+    const editor = canMarkPayrollPaid(user);
+    const ownPending = entry.status === "pending" && (sameIdentity(entry.person_id, user) || sameIdentity(entry.recorded_by, user));
+    if (!editor && !ownPending) throw new AuthorizationError("Only Ray or an admin can change a trip fund");
     await removeFundEntry(id, expectedVersion);
-    return NextResponse.json({ ok: true });
+    const backing = editor ? await refreshFundBacking(entry.trip, user) : null;
+    return NextResponse.json({ ok: true, backing });
   } catch (err) {
     return apiError(err);
   }

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { d, type Decimal } from "@/lib/decimal";
+import { Decimal, d } from "@/lib/decimal";
 
 /**
  * Trips Ray starts by name (the `Trips` tab), so a trip exists before anyone logs a session in it, and each
@@ -16,6 +16,8 @@ export const tripRecordSchema = z.object({
   started_on: z.string().default(""),
   started_by: z.string().default(""),
   started_at: z.string().default(""),
+  /** When on, each of the trip's unpaid sessions is backed by the fund's owners in their shares. */
+  fund_backs: z.boolean().default(false),
   _row_version: z.number().int().positive(),
 });
 export type TripRecord = z.infer<typeof tripRecordSchema>;
@@ -23,6 +25,7 @@ export type TripRecord = z.infer<typeof tripRecordSchema>;
 export const tripStartSchema = z.object({
   name: z.string().trim().min(1).max(60),
   started_on: dateString.optional(),
+  fund_backs: z.boolean().optional(),
 });
 
 /**
@@ -60,6 +63,8 @@ export const fundEntrySchema = z.object({
   note: z.string().default(""),
   recorded_by: z.string().default(""),
   recorded_at: z.string().default(""),
+  /** "pending" while a contribution someone sent in themselves waits for Ray or an admin; "" once it counts. */
+  status: z.string().trim().toLowerCase().default(""),
   _row_version: z.number().int().positive(),
 });
 export type FundEntry = z.infer<typeof fundEntrySchema>;
@@ -92,85 +97,162 @@ export interface FundMember {
   pledged: Decimal;
   contributed: Decimal;
   refunded: Decimal;
-  /** Contributions over everyone's; 0 for someone who has only been asked. */
+  /** Units owned. Each contribution buys units at the fund's value per unit at that moment. */
+  units: Decimal;
+  /** Share of the fund they own now (units over all units). */
   share: Decimal;
   /** Still to put in of what they were asked. */
   stillOwes: Decimal;
-  /** What they'd get back if the fund were wound up now (negative = they'd owe the fund). */
+  /** What their units are worth now: what they'd get back if the fund closed today (negative = they'd owe). */
   dueBack: Decimal;
-  /** Contributions they haven't had back yet, before gains or losses. */
-  stake: Decimal;
+  /** Worth now plus what they've had back, minus what they put in. */
+  gain: Decimal;
+  /** What they owe toward a time the fund went below zero and was restarted. */
+  shortfall: Decimal;
 }
 
 export interface FundSummary {
   totalIn: Decimal;
   totalOut: Decimal;
+  /** What the fund is worth now: money in − money out + the trip's session results. */
   balance: Decimal;
   contributed: Decimal;
   income: Decimal;
   paidOut: Decimal;
   refunded: Decimal;
+  /** Gross results of the trip's finished sessions, counted into the fund. */
+  results: Decimal;
   pledged: Decimal;
   outstanding: Decimal;
-  /** Fund value before anything was returned, compared with what went in: the trip's gain or loss so far. */
-  gain: Decimal;
+  /** Value per unit now ($1 at the first contribution). */
+  unitValue: Decimal;
   members: FundMember[];
   byCategory: { category: string; amount: Decimal }[];
+  /** Contributions people sent in themselves that Ray or an admin hasn't confirmed yet. */
+  pending: FundEntry[];
+}
+
+/** A session on the trip, as the fund sees it: its result (null while open) moves the fund's value. */
+export interface FundSession {
+  session_id: string;
+  date: string;
+  time_in: string;
+  result: number | null;
+}
+
+export interface FundShare {
+  key: string;
+  name: string;
+  pct: number;
 }
 
 function personKey(entry: Pick<FundEntry, "person" | "person_id">): string {
   return entry.person_id.trim().toLowerCase() || `name:${entry.person.trim().toLowerCase()}`;
 }
 
-/** The fund's balance, who put in what, who still owes, and what each person gets back if it closed now. */
-export function summarizeFund(entries: FundEntry[]): FundSummary {
+type LedgerEvent =
+  | { at: string; order: number; entry: FundEntry }
+  | { at: string; order: number; session: FundSession };
+
+/**
+ * Walks the fund in time order. Money comes in by buying units at the fund's current value per unit, so
+ * someone who joins after a winning (or losing) stretch owns only their fair part from then on, and session
+ * results change what every unit is worth. On a given date fund entries come before that day's sessions.
+ * Returns the end state and each session's ownership snapshot (who owned what when it started).
+ */
+export function fundLedger(entries: FundEntry[], sessions: FundSession[] = []) {
   const zero = d(0);
-  const members = new Map<string, { name: string; pledged: Decimal; contributed: Decimal; refunded: Decimal }>();
+  const members = new Map<string, { name: string; pledged: Decimal; contributed: Decimal; refunded: Decimal; units: Decimal; shortfall: Decimal }>();
   const categories = new Map<string, Decimal>();
-  let contributed = zero;
-  let income = zero;
-  let paidOut = zero;
-  let refunded = zero;
-  let pledged = zero;
+  const totals = { contributed: zero, income: zero, paidOut: zero, refunded: zero, pledged: zero, results: zero };
+  let value = zero;
+  let units = zero;
+  const snapshots = new Map<string, FundShare[]>();
+  const confirmed = entries.filter((entry) => entry.status !== "pending");
 
   const member = (entry: FundEntry) => {
     const key = personKey(entry);
     const existing = members.get(key);
     if (existing) {
-      if (entry.person_id) existing.name = entry.person || existing.name;
+      if (entry.person_id && entry.person) existing.name = entry.person;
       return existing;
     }
-    const created = { name: entry.person || "Unknown", pledged: zero, contributed: zero, refunded: zero };
+    const created = { name: entry.person || "Unknown", pledged: zero, contributed: zero, refunded: zero, units: zero, shortfall: zero };
     members.set(key, created);
     return created;
   };
+  const unitValue = () => (units.greaterThan(0) ? value.dividedBy(units) : d(1));
+  const shares = (): FundShare[] =>
+    units.greaterThan(0)
+      ? [...members.entries()]
+          .filter(([, m]) => m.units.greaterThan(0))
+          .map(([key, m]) => ({ key, name: m.name, pct: m.units.dividedBy(units).times(100).toNumber() }))
+      : [];
 
-  for (const entry of entries) {
+  const events: LedgerEvent[] = [
+    ...confirmed.map((entry) => ({ at: `${entry.date}|0|${entry.recorded_at}`, order: 0, entry })),
+    ...sessions.map((session) => ({ at: `${session.date}|1|${session.time_in}`, order: 1, session })),
+  ].sort((a, b) => a.at.localeCompare(b.at));
+
+  for (const event of events) {
+    if ("session" in event) {
+      snapshots.set(event.session.session_id, shares());
+      if (event.session.result !== null) {
+        value = value.plus(event.session.result);
+        totals.results = totals.results.plus(event.session.result);
+      }
+      continue;
+    }
+    const entry = event.entry;
     const amount = d(entry.amount);
     switch (entry.kind) {
       case "contribution": {
+        if (units.greaterThan(0) && !value.greaterThan(0)) {
+          // The fund is worth nothing (or less): its owners are wiped out and owe any shortfall by share,
+          // and the new money starts it over at $1 a unit.
+          const short = value.negated();
+          for (const m of members.values()) {
+            if (m.units.greaterThan(0)) m.shortfall = m.shortfall.plus(short.times(m.units).dividedBy(units));
+            m.units = zero;
+          }
+          units = zero;
+          value = zero;
+        }
         const m = member(entry);
+        const bought = amount.dividedBy(unitValue());
+        m.units = m.units.plus(bought);
         m.contributed = m.contributed.plus(amount);
-        contributed = contributed.plus(amount);
+        units = units.plus(bought);
+        value = value.plus(amount);
+        totals.contributed = totals.contributed.plus(amount);
         break;
       }
       case "refund": {
         const m = member(entry);
+        const price = unitValue();
+        if (price.greaterThan(0) && units.greaterThan(0)) {
+          const sold = Decimal.min(amount.dividedBy(price), m.units);
+          m.units = m.units.minus(sold);
+          units = units.minus(sold);
+        }
         m.refunded = m.refunded.plus(amount);
-        refunded = refunded.plus(amount);
+        value = value.minus(amount);
+        totals.refunded = totals.refunded.plus(amount);
         break;
       }
       case "pledge": {
         const m = member(entry);
         m.pledged = m.pledged.plus(amount);
-        pledged = pledged.plus(amount);
+        totals.pledged = totals.pledged.plus(amount);
         break;
       }
       case "income":
-        income = income.plus(amount);
+        value = value.plus(amount);
+        totals.income = totals.income.plus(amount);
         break;
       case "payout": {
-        paidOut = paidOut.plus(amount);
+        value = value.minus(amount);
+        totals.paidOut = totals.paidOut.plus(amount);
         const category = entry.category || "Other";
         categories.set(category, (categories.get(category) ?? zero).plus(amount));
         break;
@@ -178,50 +260,72 @@ export function summarizeFund(entries: FundEntry[]): FundSummary {
     }
   }
 
-  const totalIn = contributed.plus(income);
-  const totalOut = paidOut.plus(refunded);
-  // What the pot is worth before anything was handed back; everyone's share of it is by what they put in.
-  const poolValue = contributed.plus(income).minus(paidOut);
-
+  const price = unitValue();
   const list: FundMember[] = [...members.entries()].map(([key, m]) => {
-    const share = contributed.isZero() ? zero : m.contributed.dividedBy(contributed);
     const owes = m.pledged.minus(m.contributed);
+    const worth = m.units.times(price);
     return {
       key,
       name: m.name,
       pledged: m.pledged,
       contributed: m.contributed,
       refunded: m.refunded,
-      share,
+      units: m.units,
+      share: units.greaterThan(0) ? m.units.dividedBy(units) : zero,
       stillOwes: owes.greaterThan(0) ? owes : zero,
-      dueBack: share.times(poolValue).minus(m.refunded),
-      stake: m.contributed.minus(m.refunded),
+      dueBack: worth,
+      gain: worth.plus(m.refunded).minus(m.contributed).minus(m.shortfall),
+      shortfall: m.shortfall,
     };
   });
-  list.sort((a, b) => b.contributed.comparedTo(a.contributed) || b.pledged.comparedTo(a.pledged) || a.name.localeCompare(b.name));
+  list.sort((a, b) => b.share.comparedTo(a.share) || b.contributed.comparedTo(a.contributed) || a.name.localeCompare(b.name));
 
-  const outstanding = list.reduce((sum, m) => sum.plus(m.stillOwes), zero);
-  return {
-    totalIn,
-    totalOut,
-    balance: totalIn.minus(totalOut),
-    contributed,
-    income,
-    paidOut,
-    refunded,
-    pledged,
-    outstanding,
-    gain: income.minus(paidOut),
+  const summary: FundSummary = {
+    totalIn: totals.contributed.plus(totals.income),
+    totalOut: totals.paidOut.plus(totals.refunded),
+    balance: value,
+    contributed: totals.contributed,
+    income: totals.income,
+    paidOut: totals.paidOut,
+    refunded: totals.refunded,
+    results: totals.results,
+    pledged: totals.pledged,
+    outstanding: list.reduce((sum, m) => sum.plus(m.stillOwes), zero),
+    unitValue: price,
     members: list,
-    byCategory: [...categories.entries()]
-      .map(([category, amount]) => ({ category, amount }))
-      .sort((a, b) => b.amount.comparedTo(a.amount)),
+    byCategory: [...categories.entries()].map(([category, amount]) => ({ category, amount })).sort((a, b) => b.amount.comparedTo(a.amount)),
+    pending: entries.filter((entry) => entry.status === "pending"),
   };
+  return { summary, snapshots, currentShares: shares() };
+}
+
+/** The fund's balance, who owns what, who still owes, and what each person gets back if it closed now. */
+export function summarizeFund(entries: FundEntry[], sessions: FundSession[] = []): FundSummary {
+  return fundLedger(entries, sessions).summary;
 }
 
 /**
- * The refunds that close the fund out: each contributor's share of what's left, in cents, with any rounding
- * cent going to the biggest share so they add up to the balance exactly. Empty when there's nothing to hand back.
+ * Owners' shares as a backer split ("Ray:62.5|Shiva Oswal:37.5"), adding to exactly 100 with any rounding on the
+ * biggest share. `spell` maps an owner to the backer name already used in the sheet (so "Ray" stays "Ray").
+ * "" when nobody owns any of it.
+ */
+export function sharesAsBacking(shares: FundShare[], spell: (share: FundShare) => string = (share) => share.name): string {
+  if (shares.length === 0) return "";
+  const rounded = shares.map((share) => ({ name: spell(share).replace(/[|:]/g, " ").trim(), pct: Math.round(share.pct * 100) / 100 }));
+  const diff = Math.round((100 - rounded.reduce((sum, share) => sum + share.pct, 0)) * 100) / 100;
+  if (diff !== 0) {
+    const biggest = rounded.reduce((a, b) => (b.pct > a.pct ? b : a));
+    biggest.pct = Math.round((biggest.pct + diff) * 100) / 100;
+  }
+  return rounded
+    .filter((share) => share.pct > 0)
+    .map((share) => `${share.name}:${share.pct}`)
+    .join("|");
+}
+
+/**
+ * The refunds that close the fund out: each owner's units at today's value, in cents, with any rounding cent
+ * going to the biggest so they add up to the balance exactly. Empty when there's nothing to hand back.
  */
 export function settleUpRefunds(summary: FundSummary): { key: string; name: string; amount: Decimal }[] {
   if (!summary.balance.greaterThan(0)) return [];
@@ -230,8 +334,7 @@ export function settleUpRefunds(summary: FundSummary): { key: string; name: stri
     .map((m) => ({ key: m.key, name: m.name, amount: m.dueBack.toDecimalPlaces(2, 1) }));
   if (due.length === 0) return [];
   const total = due.reduce((sum, m) => sum.plus(m.amount), d(0));
-  const target = summary.balance.toDecimalPlaces(2, 1);
-  const diff = target.minus(total);
+  const diff = summary.balance.toDecimalPlaces(2, 1).minus(total);
   if (!diff.isZero()) {
     const biggest = due.reduce((a, b) => (b.amount.greaterThan(a.amount) ? b : a));
     biggest.amount = biggest.amount.plus(diff);
@@ -239,16 +342,35 @@ export function settleUpRefunds(summary: FundSummary): { key: string; name: stri
   return due.filter((m) => m.amount.greaterThan(0));
 }
 
-/** Text to paste in the group chat: the balance and who still owes their part. */
+/** The trip's sessions as the fund sees them. Open sessions (no buy-out yet) don't move the value. */
+export function fundSessions(
+  sessions: { session_id: string; date: string; time_in: string; buy_in: number; buy_out: number | null; time_out?: string; trip?: string }[],
+  trip: string,
+): FundSession[] {
+  const key = tripKey(trip);
+  return sessions
+    .filter((session) => tripKey(session.trip ?? "") === key)
+    .map((session) => ({
+      session_id: session.session_id,
+      date: session.date,
+      time_in: session.time_in,
+      result: session.buy_out === null || session.buy_out === undefined ? null : session.buy_out - session.buy_in,
+    }));
+}
+
+/** Text to paste in the group chat: the fund's value, who owns what, and who still owes their part. */
 export function fundRequestText(trip: string, summary: FundSummary): string {
-  const money = (value: Decimal) => `$${value.toFixed(2).replace(/\.00$/, "").replace(/\B(?=(\d{3})+(?!\d))/g, ",")}`;
-  const lines = [`${trip} fund: ${money(summary.balance)} on hand (${money(summary.totalIn)} in, ${money(summary.totalOut)} out).`];
+  const money = (value: Decimal) => `${value.isNegative() ? "-" : ""}$${value.abs().toFixed(2).replace(/\.00$/, "").replace(/\B(?=(\d{3})+(?!\d))/g, ",")}`;
+  const lines = [`${trip} fund: ${money(summary.balance)} (${money(summary.totalIn)} put in, ${money(summary.results)} from sessions, ${money(summary.totalOut)} out).`];
+  const owners = summary.members.filter((m) => m.share.greaterThan(0));
+  if (owners.length) {
+    lines.push("Owners:");
+    for (const m of owners) lines.push(`• ${m.name}: ${m.share.times(100).toFixed(1)}%, worth ${money(m.dueBack)}`);
+  }
   const owing = summary.members.filter((m) => m.stillOwes.greaterThan(0));
   if (owing.length) {
     lines.push("Still to send:");
     for (const m of owing) lines.push(`• ${m.name}: ${money(m.stillOwes)} (of ${money(m.pledged)})`);
-  } else if (summary.pledged.greaterThan(0)) {
-    lines.push("Everyone has sent their part. Thanks!");
   }
   return lines.join("\n");
 }

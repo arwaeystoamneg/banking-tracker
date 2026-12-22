@@ -215,14 +215,19 @@ Auto-add: on a trip's page Ray/admin can turn a trip on for a player (`AutoTrips
 since, updated_by). The server then sets `trip` on that player's new sessions dated on/after `since`, inside
 `sessions.create` in `authorized.ts`; the lookup is wrapped so a failure only means "no trip", never a failed save.
 One trip per player at a time; nothing on the logging form changes.
-Started trips + trip fund (2026-12-16): Ray/admin start a trip by name on Stats → Trips (`Trips` tab: trip_key ·
-name · started_on · started_by · started_at), so it has a page before any session; started trips show in the trip
-pickers. Each trip page has a fund (`TripFund` tab: entry_id · trip · date · kind contribution|payout|refund|income|pledge
-· person · person_id · amount · category · note · recorded_by · recorded_at). Balance = in − out; each contributor's
-"gets back" = their share of contributions × (contributions + income − payouts) − what they've had returned; pledges
-are asks, shown as "owes" until contributed. Settle up records refunds that empty it. Everyone on the team reads it;
-only Ray/admin write (`/api/trips`, `/api/trip-fund`). Both are server-only stores (`src/lib/tripRecords.ts`),
-never the offline queue, so they can't affect logging. Math in `src/lib/tripFund.ts`.
+Started trips + trip fund (2026-12-16, ownership 2026-12-22): Ray/admin start a trip by name on Stats → Trips (`Trips` tab:
+trip_key · name · started_on · started_by · started_at · _row_version · fund_backs), so it has a page before any session;
+started trips show in the trip pickers. Each trip page has a fund (`TripFund` tab: entry_id · trip · date · kind
+contribution|payout|refund|income|pledge · person · person_id · amount · category · note · recorded_by · recorded_at ·
+_row_version · status). The fund is a unit ledger (`fundLedger` in `src/lib/tripFund.ts`): its value = money in − out + the
+trip's finished session results (gross); a contribution buys units at the value per unit that moment (fund entries come
+before that date's sessions), so ownership % = units share and later joiners don't take earlier wins or losses. A
+contribution into a fund worth ≤ 0 wipes the old owners (they owe the shortfall by share) and restarts at $1/unit.
+Anyone on the team can send in their own contribution (status pending) until Ray/admin confirms it; only Ray/admin record
+anything else. `fund_backs` on: each unpaid session of the trip gets backers = owners' shares when it started (backer names
+reuse the sheet's spelling, e.g. "Ray"), so pay slips go to the owners; reapplied after every fund change by Ray/admin, on
+toggle, via "Update backers now", and for auto-added new sessions (inside autoTripFor's try/catch, never blocking a save).
+Sessions with any slip paid keep their backers. Server-only stores (`src/lib/tripRecords.ts`), never the offline queue.
 
 Room colors live in the `RoomColors` tab (room, color hex, updated_by). Everyone reads them via
 `/api/room-colors`; only Ray/admin set them (session page → Cardroom → "Room colors"). They're kept out of the

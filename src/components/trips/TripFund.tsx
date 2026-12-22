@@ -6,7 +6,9 @@ import { Chip } from "@/components/ui/Chip";
 import { Input } from "@/components/ui/Input";
 import { PersonPicker, type PickedPerson } from "@/components/ui/PersonPicker";
 import { useCurrentUser, useTeam } from "@/components/providers/AuthProvider";
-import { useTripFund } from "@/hooks/useTripRecords";
+import { useStartedTrips, useTripFund, type BackingResult } from "@/hooks/useTripRecords";
+import { useSessions } from "@/hooks/useSessions";
+import { sameIdentity } from "@/lib/auth/permissions";
 import { canMarkPayrollPaid } from "@/lib/payroll";
 import { formatMoney, parseMoneyInput } from "@/lib/decimal";
 import { formatDateForDisplay, todayDateString } from "@/lib/dates";
@@ -14,6 +16,7 @@ import {
   FUND_CATEGORIES,
   FUND_KIND_LABELS,
   fundRequestText,
+  fundSessions,
   settleUpRefunds,
   summarizeFund,
   type FundEntry,
@@ -30,24 +33,24 @@ const KIND_HINTS: Record<FundKind, string> = {
 };
 const NOBODY: PickedPerson = { id: "", name: "", other: false };
 
-function Row({ label, value, tone }: { label: string; value: string; tone?: "good" | "warn" | "bad" }) {
-  const color = tone === "good" ? "text-emerald-400" : tone === "warn" ? "text-amber-400" : tone === "bad" ? "text-red-400" : "text-foreground";
-  return (
-    <div className="rounded-xl bg-surface-inset px-3 py-2">
-      <p className="text-[11px] uppercase tracking-wide text-muted">{label}</p>
-      <p className={`num text-base font-semibold ${color}`}>{value}</p>
-    </div>
-  );
-}
-
-/** A trip's fund: what's in it, who put what in, who still owes, what's been spent, and settling up. */
+/**
+ * A trip's fund: what it's worth (money in − out + the trip's session results), who owns what share of it,
+ * and settling up. Shares work like units: money put in later buys in at the fund's value then.
+ */
 export function TripFund({ trip }: { trip: string }) {
   const user = useCurrentUser();
   const canEdit = canMarkPayrollPaid(user);
-  const { entries, isLoading, error, add, remove } = useTripFund(trip);
-  const summary = useMemo(() => summarizeFund(entries), [entries]);
+  const { entries, isLoading, error, add, confirm, remove, applyBacking } = useTripFund(trip);
+  const { sessions } = useSessions();
+  const { startedTrips, setFundBacks } = useStartedTrips();
+  const record = startedTrips.find((candidate) => candidate.name.toLowerCase() === trip.toLowerCase());
+  const tripSessions = useMemo(() => fundSessions(sessions, trip), [sessions, trip]);
+  const summary = useMemo(() => summarizeFund(entries, tripSessions), [entries, tripSessions]);
   const history = useMemo(
-    () => [...entries].sort((a, b) => (a.date === b.date ? b.recorded_at.localeCompare(a.recorded_at) : b.date.localeCompare(a.date))),
+    () =>
+      entries
+        .filter((entry) => entry.status !== "pending")
+        .sort((a, b) => (a.date === b.date ? b.recorded_at.localeCompare(a.recorded_at) : b.date.localeCompare(a.date))),
     [entries],
   );
   const [recording, setRecording] = useState(false);
@@ -55,8 +58,28 @@ export function TripFund({ trip }: { trip: string }) {
   const [confirmSettle, setConfirmSettle] = useState(false);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
+  const [backingNote, setBackingNote] = useState("");
 
   const refunds = settleUpRefunds(summary);
+  const owners = summary.members.filter((m) => m.share.greaterThan(0) || m.contributed.greaterThan(0) || m.pledged.greaterThan(0));
+  const fundBacks = record?.fund_backs ?? false;
+  const describe = (result: BackingResult | null | undefined) =>
+    result
+      ? `${result.updated} session${result.updated === 1 ? "" : "s"} now backed by the owners' shares` +
+        (result.skippedPaid ? `; ${result.skippedPaid} with a slip already paid kept their backers.` : ".")
+      : "";
+
+  async function act(work: () => Promise<unknown>) {
+    setBusy(true);
+    setActionError("");
+    try {
+      await work();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Couldn't save that.");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function copyRequest() {
     try {
@@ -69,26 +92,23 @@ export function TripFund({ trip }: { trip: string }) {
   }
 
   async function settleUp() {
-    if (!confirmSettle) {
-      setConfirmSettle(true);
-      return;
-    }
-    setBusy(true);
-    setActionError("");
-    try {
+    if (!confirmSettle) return setConfirmSettle(true);
+    await act(async () => {
       const date = todayDateString();
       await add(
-        refunds.map((refund) => {
-          const id = refund.key.startsWith("name:") ? "" : refund.key;
-          return { trip, date, kind: "refund" as const, person: refund.name, person_id: id, amount: refund.amount.toNumber(), category: "", note: "Settle up" };
-        }),
+        refunds.map((refund) => ({
+          trip,
+          date,
+          kind: "refund" as const,
+          person: refund.name,
+          person_id: refund.key.startsWith("name:") ? "" : refund.key,
+          amount: refund.amount.toNumber(),
+          category: "",
+          note: "Settle up",
+        })),
       );
       setConfirmSettle(false);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Couldn't save that.");
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   return (
@@ -99,11 +119,16 @@ export function TripFund({ trip }: { trip: string }) {
           <p className={`num text-3xl font-semibold tracking-tight ${summary.balance.isNegative() ? "text-red-400" : "text-foreground"}`}>
             {formatMoney(summary.balance)}
           </p>
-          <p className="text-xs text-muted">{summary.balance.isNegative() ? "The fund is short: more went out than came in." : "on hand"}</p>
+          <p className="text-xs text-muted">
+            {summary.balance.isNegative() ? "Below zero: its owners owe the difference." : "worth now"}
+            {entries.length || tripSessions.length ? (
+              <span className="num"> · {formatMoney(summary.contributed)} in · sessions {summary.results.isNegative() ? "" : "+"}{formatMoney(summary.results)}{summary.totalOut.greaterThan(0) ? ` · ${formatMoney(summary.totalOut)} out` : ""}</span>
+            ) : null}
+          </p>
         </div>
-        {canEdit && !recording ? (
-          <Button className="h-10 px-4 text-sm" onClick={() => setRecording(true)}>
-            + Record
+        {!recording ? (
+          <Button className="h-10 shrink-0 px-4 text-sm" onClick={() => setRecording(true)}>
+            {canEdit ? "+ Record" : "+ I put in"}
           </Button>
         ) : null}
       </div>
@@ -111,94 +136,215 @@ export function TripFund({ trip }: { trip: string }) {
       {isLoading ? <p className="text-sm text-muted">Loading…</p> : null}
       {error ? <p className="text-xs text-red-400">Couldn&apos;t load the fund. It needs a connection.</p> : null}
 
-      {recording ? <RecordForm trip={trip} onAdd={add} onClose={() => setRecording(false)} /> : null}
+      {recording ? (
+        canEdit ? (
+          <RecordForm trip={trip} onAdd={(list) => add(list).then(() => undefined)} onClose={() => setRecording(false)} />
+        ) : (
+          <SelfContributionForm trip={trip} onAdd={(list) => add(list).then(() => undefined)} onClose={() => setRecording(false)} />
+        )
+      ) : null}
+
+      {summary.pending.length > 0 ? (
+        <div className="space-y-1 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3">
+          <p className="text-xs font-medium uppercase tracking-wide text-amber-300">Waiting for {canEdit ? "you" : "Ray"} to confirm</p>
+          {summary.pending.map((entry) => {
+            const mine = sameIdentity(entry.person_id, user) || sameIdentity(entry.recorded_by, user);
+            return (
+              <div key={entry.entry_id} className="flex items-center justify-between gap-2 py-1">
+                <p className="min-w-0 truncate text-sm text-foreground">
+                  {entry.person} <span className="num font-semibold">{formatMoney(entry.amount)}</span>
+                  <span className="text-xs text-muted"> · {formatDateForDisplay(entry.date)}{entry.note ? ` · ${entry.note}` : ""}</span>
+                </p>
+                <div className="flex shrink-0 gap-1">
+                  {canEdit ? (
+                    <Button className="h-9 px-3 text-xs" disabled={busy} onClick={() => void act(() => confirm(entry))}>
+                      Got it
+                    </Button>
+                  ) : null}
+                  {canEdit || mine ? (
+                    <Button variant="ghost" className="h-9 px-2 text-xs" disabled={busy} onClick={() => void act(() => remove(entry))}>
+                      ✕
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
+          <p className="text-xs text-muted">It counts toward ownership once {canEdit ? "you confirm" : "Ray confirms"} the money arrived.</p>
+        </div>
+      ) : null}
 
       {!isLoading && entries.length === 0 && !recording ? (
         <p className="text-sm text-muted">
-          Nothing in it yet.{" "}
-          {canEdit ? "Record what each person is putting in (or ask them for an amount first), then what the fund pays for." : ""}
+          Nobody has put money in yet.{" "}
+          {canEdit ? "Record what each person puts in (or ask them for an amount first). The trip's session results then move the fund's value." : "Tap “+ I put in” when you send money, and Ray confirms it."}
         </p>
       ) : null}
 
-      {entries.length > 0 ? (
-        <>
-          <div className="grid grid-cols-3 gap-2">
-            <Row label="Put in" value={formatMoney(summary.totalIn)} />
-            <Row label="Paid out" value={formatMoney(summary.totalOut)} />
-            <Row label="Still owed" value={formatMoney(summary.outstanding)} tone={summary.outstanding.greaterThan(0) ? "warn" : undefined} />
-          </div>
-
-          {summary.members.length > 0 ? (
-            <div className="space-y-1">
-              <p className="text-xs font-medium uppercase tracking-wide text-muted">People</p>
-              <div className="divide-y divide-border">
-                {summary.members.map((m) => (
-                  <div key={m.key} className="flex items-baseline justify-between gap-3 py-2">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium text-foreground">{m.name}</p>
-                      <p className="text-xs text-muted">
-                        <span className="num">{formatMoney(m.contributed)}</span> in
-                        {m.contributed.greaterThan(0) ? <span className="num"> · {m.share.times(100).toFixed(0)}%</span> : null}
-                        {m.refunded.greaterThan(0) ? <span className="num"> · {formatMoney(m.refunded)} back</span> : null}
-                        {m.pledged.greaterThan(0) ? <span className="num"> · asked {formatMoney(m.pledged)}</span> : null}
-                      </p>
-                    </div>
-                    <div className="shrink-0 text-right">
-                      {m.stillOwes.greaterThan(0) ? (
-                        <p className="num text-sm font-semibold text-amber-400">owes {formatMoney(m.stillOwes)}</p>
-                      ) : null}
-                      {m.contributed.greaterThan(0) ? (
-                        <p className={`num text-xs ${m.dueBack.isNegative() ? "text-red-400" : "text-muted-strong"}`}>
-                          {m.dueBack.isNegative() ? `would owe ${formatMoney(m.dueBack.abs())}` : `gets back ${formatMoney(m.dueBack)}`}
-                        </p>
-                      ) : null}
-                    </div>
-                  </div>
-                ))}
+      {owners.length > 0 ? (
+        <div className="space-y-1">
+          <p className="text-xs font-medium uppercase tracking-wide text-muted">Who owns it</p>
+          <div className="divide-y divide-border">
+            {owners.map((m) => (
+              <div key={m.key} className="flex items-baseline justify-between gap-3 py-2">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium text-foreground">
+                    {m.name}
+                    {m.share.greaterThan(0) ? <span className="num ml-2 text-base font-semibold">{m.share.times(100).toFixed(1)}%</span> : null}
+                  </p>
+                  <p className="text-xs text-muted">
+                    <span className="num">{formatMoney(m.contributed)}</span> in
+                    {m.refunded.greaterThan(0) ? <span className="num"> · {formatMoney(m.refunded)} back</span> : null}
+                    {m.pledged.greaterThan(0) ? <span className="num"> · asked {formatMoney(m.pledged)}</span> : null}
+                  </p>
+                </div>
+                <div className="shrink-0 text-right">
+                  <p className={`num text-sm font-semibold ${m.dueBack.isNegative() ? "text-red-400" : "text-foreground"}`}>{formatMoney(m.dueBack)}</p>
+                  <p className={`num text-xs ${m.gain.isNegative() ? "text-red-400" : "text-emerald-400"}`}>
+                    {m.gain.isNegative() ? "" : "+"}
+                    {formatMoney(m.gain)}
+                  </p>
+                  {m.stillOwes.greaterThan(0) ? <p className="num text-xs font-semibold text-amber-400">owes {formatMoney(m.stillOwes)}</p> : null}
+                  {m.shortfall.greaterThan(0) ? <p className="num text-xs text-red-400">owes {formatMoney(m.shortfall)} shortfall</p> : null}
+                </div>
               </div>
-              <p className="text-xs text-muted">“Gets back” is each person&apos;s share of what&apos;s left if the fund closed today, split by what they put in.</p>
-            </div>
-          ) : null}
-
-          {summary.byCategory.length > 0 ? (
-            <div className="space-y-1">
-              <p className="text-xs font-medium uppercase tracking-wide text-muted">Spent on</p>
-              <div className="flex flex-wrap gap-2">
-                {summary.byCategory.map((c) => (
-                  <span key={c.category} className="rounded-full border border-border px-3 py-1 text-xs text-muted-strong">
-                    {c.category} <span className="num font-semibold text-foreground">{formatMoney(c.amount)}</span>
-                  </span>
-                ))}
-              </div>
-            </div>
-          ) : null}
-
-          <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" className="h-10 px-3 text-xs" onClick={() => void copyRequest()}>
-              {copied || (summary.outstanding.greaterThan(0) ? "Copy reminder for the group" : "Copy fund summary")}
-            </Button>
-            {canEdit && refunds.length > 0 ? (
-              <Button variant={confirmSettle ? "danger" : "secondary"} className="h-10 px-3 text-xs" disabled={busy} onClick={() => void settleUp()}>
-                {busy ? "Saving…" : confirmSettle ? `Tap again: return ${formatMoney(summary.balance)}` : "Settle up"}
-              </Button>
-            ) : null}
-            {confirmSettle && !busy ? (
-              <Button variant="ghost" className="h-10 px-3 text-xs" onClick={() => setConfirmSettle(false)}>
-                Cancel
-              </Button>
-            ) : null}
+            ))}
           </div>
-          {confirmSettle ? (
-            <p className="text-xs text-muted">
-              Records the money going back: {refunds.map((r) => `${r.name} ${formatMoney(r.amount)}`).join(", ")}. Send it yourself; this only records it.
-            </p>
-          ) : null}
-          {actionError ? <p className="text-xs text-red-400">{actionError}</p> : null}
-
-          <History entries={history} canEdit={canEdit} onRemove={remove} />
-        </>
+          <p className="text-xs text-muted">
+            Share = what each person owns. Money put in later buys in at the fund&apos;s value that day, so wins and losses before then stay
+            with whoever owned it.
+          </p>
+        </div>
       ) : null}
+
+      {canEdit && owners.length > 0 ? (
+        <div className="space-y-2 rounded-xl bg-surface-inset p-3">
+          <label className="flex items-start gap-3">
+            <input
+              type="checkbox"
+              className="mt-1 h-5 w-5 accent-emerald-600"
+              checked={fundBacks}
+              disabled={busy}
+              onChange={(e) => {
+                const on = e.target.checked;
+                void act(async () => setBackingNote(describe(await setFundBacks(trip, on)) || (on ? "" : "Sessions keep the backers they have.")));
+              }}
+            />
+            <span className="text-sm text-foreground">
+              Owners back this trip&apos;s sessions
+              <span className="block text-xs text-muted">
+                Each unpaid session&apos;s backers become the owners&apos; shares when it started, so Damon&apos;s pay slips go to them (Pay → By backer). New
+                sessions get them too. Sessions with a slip already paid keep their backers.
+              </span>
+            </span>
+          </label>
+          {fundBacks ? (
+            <Button variant="secondary" className="h-9 px-3 text-xs" disabled={busy} onClick={() => void act(async () => setBackingNote(describe(await applyBacking())))}>
+              Update backers now
+            </Button>
+          ) : null}
+          {backingNote ? <p className="text-xs text-muted">{backingNote}</p> : null}
+        </div>
+      ) : !canEdit && fundBacks ? (
+        <p className="text-xs text-muted">This trip&apos;s pay slips go to the owners in these shares.</p>
+      ) : null}
+
+      {summary.byCategory.length > 0 ? (
+        <div className="space-y-1">
+          <p className="text-xs font-medium uppercase tracking-wide text-muted">Spent on</p>
+          <div className="flex flex-wrap gap-2">
+            {summary.byCategory.map((c) => (
+              <span key={c.category} className="rounded-full border border-border px-3 py-1 text-xs text-muted-strong">
+                {c.category} <span className="num font-semibold text-foreground">{formatMoney(c.amount)}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {entries.length > 0 ? (
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" className="h-10 px-3 text-xs" onClick={() => void copyRequest()}>
+            {copied || (summary.outstanding.greaterThan(0) ? "Copy reminder for the group" : "Copy fund summary")}
+          </Button>
+          {canEdit && refunds.length > 0 ? (
+            <Button variant={confirmSettle ? "danger" : "secondary"} className="h-10 px-3 text-xs" disabled={busy} onClick={() => void settleUp()}>
+              {busy && confirmSettle ? "Saving…" : confirmSettle ? `Tap again: return ${formatMoney(summary.balance)}` : "Settle up"}
+            </Button>
+          ) : null}
+          {confirmSettle && !busy ? (
+            <Button variant="ghost" className="h-10 px-3 text-xs" onClick={() => setConfirmSettle(false)}>
+              Cancel
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {confirmSettle ? (
+        <p className="text-xs text-muted">
+          Records the money going back: {refunds.map((r) => `${r.name} ${formatMoney(r.amount)}`).join(", ")}. Send it yourself; this only records it.
+        </p>
+      ) : null}
+      {actionError ? <p className="text-xs text-red-400">{actionError}</p> : null}
+
+      {history.length > 0 ? <History entries={history} canEdit={canEdit} onRemove={(entry) => remove(entry).then(() => undefined)} /> : null}
     </section>
+  );
+}
+
+function SelfContributionForm({
+  trip,
+  onAdd,
+  onClose,
+}: {
+  trip: string;
+  onAdd: (entries: Parameters<ReturnType<typeof useTripFund>["add"]>[0]) => Promise<void>;
+  onClose: () => void;
+}) {
+  const user = useCurrentUser();
+  const [amount, setAmount] = useState("");
+  const [note, setNote] = useState("");
+  const [date, setDate] = useState(todayDateString());
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [sent, setSent] = useState(false);
+  const parsed = parseMoneyInput(amount);
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    if (!(parsed > 0)) return setError("Enter an amount, like 500 or 1.5k.");
+    setSaving(true);
+    setError("");
+    try {
+      await onAdd([{ trip, date, kind: "contribution", person: user.name, person_id: user.userId, amount: parsed, category: "", note: note.trim() }]);
+      setSent(true);
+      setAmount("");
+      setNote("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't send that.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form onSubmit={save} className="space-y-3 rounded-xl border border-border bg-surface-inset p-3">
+      <p className="text-xs text-muted">How much did you send into the fund? Ray confirms it arrived, then it counts toward your share.</p>
+      <div className="grid grid-cols-2 gap-2">
+        <Input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Amount" aria-label="Amount" />
+        <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} aria-label="Date" />
+      </div>
+      <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Note, e.g. Zelle (optional)" aria-label="Note" maxLength={300} />
+      {error ? <p className="text-xs text-red-400">{error}</p> : null}
+      {sent ? <p className="text-xs text-emerald-400">Sent. It shows as waiting until Ray confirms.</p> : null}
+      <div className="flex gap-2">
+        <Button type="submit" className="h-11 flex-1" disabled={saving}>
+          {saving ? "Sending…" : "Send"}
+        </Button>
+        <Button type="button" variant="secondary" className="h-11 px-4" onClick={onClose} disabled={saving}>
+          Done
+        </Button>
+      </div>
+    </form>
   );
 }
 

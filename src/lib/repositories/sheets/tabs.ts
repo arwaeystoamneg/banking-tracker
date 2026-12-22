@@ -355,10 +355,10 @@ export const RANKS_TAB: TabConfig = {
 export const TRIPS_TAB: TabConfig = {
   tabName: "Trips",
   idField: "trip_key",
-  headers: ["trip_key", "name", "started_on", "started_by", "started_at", "_row_version"],
+  headers: ["trip_key", "name", "started_on", "started_by", "started_at", "_row_version", "fund_backs"],
   numberFields: ["_row_version"],
   nullableNumberFields: [],
-  booleanFields: [],
+  booleanFields: ["fund_backs"],
 };
 
 /** Each trip's fund: money put in, paid out, returned, asked for. Server-only. See src/lib/tripFund.ts. */
@@ -378,6 +378,7 @@ export const TRIP_FUND_TAB: TabConfig = {
     "recorded_by",
     "recorded_at",
     "_row_version",
+    "status",
   ],
   numberFields: ["amount", "_row_version"],
   nullableNumberFields: [],
