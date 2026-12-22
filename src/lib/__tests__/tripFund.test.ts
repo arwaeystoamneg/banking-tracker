@@ -110,6 +110,26 @@ describe("trip fund", () => {
     expect(s.members.find((m) => m.name === "B")!.share.toNumber()).toBe(1);
   });
 
+  it("sessions played before the starting bank was recorded belong to the first day's owners", () => {
+    const entries = [entry("contribution", 40000, "Ray", { date: "2026-12-22" }), entry("contribution", 40000, "Shiva", { date: "2026-12-22" })];
+    const sessions = [
+      { session_id: "d10", date: "2026-12-10", time_in: "18:45", result: -4755 },
+      { session_id: "d21", date: "2026-12-21", time_in: "02:00", result: -34709 },
+      { session_id: "d23", date: "2026-12-23", time_in: "18:00", result: null },
+    ];
+    const { summary, snapshots } = fundLedger(entries, sessions);
+    expect(summary.balance.toNumber()).toBe(40536);
+    expect(summary.results.toNumber()).toBe(-39464);
+    expect(summary.members.map((m) => m.share.toNumber())).toEqual([0.5, 0.5]);
+    expect(summary.members.map((m) => m.dueBack.toNumber())).toEqual([20268, 20268]);
+    expect(sharesAsBacking(snapshots.get("d10")!)).toBe("Ray:50|Shiva:50");
+    expect(sharesAsBacking(snapshots.get("d23")!)).toBe("Ray:50|Shiva:50");
+    // With no money in yet, results still show and nobody owns anything.
+    const unfunded = fundLedger([], sessions);
+    expect(unfunded.summary.balance.toNumber()).toBe(-39464);
+    expect(unfunded.snapshots.get("d10")).toEqual([]);
+  });
+
   it("a contribution waiting for confirmation doesn't count", () => {
     const s = summarizeFund([entry("contribution", 1000, "A"), entry("contribution", 1000, "B", { status: "pending" })]);
     expect(s.balance.toNumber()).toBe(1000);

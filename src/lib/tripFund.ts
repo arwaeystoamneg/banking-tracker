@@ -194,8 +194,32 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = []) {
     ...sessions.map((session) => ({ at: `${session.date}|1|${session.time_in}`, order: 1, session })),
   ].sort((a, b) => a.at.localeCompare(b.at));
 
+  // Sessions played before anyone has put money in belong to whoever funds it first (often the starting bank is
+  // recorded a few days late): they're held until the first day's contributions are in, then counted.
+  let early: FundSession[] = [];
+  let firstFundingDate = "";
+  const flushEarly = () => {
+    if (early.length === 0 || !units.greaterThan(0)) return;
+    const owners = shares();
+    for (const session of early) {
+      snapshots.set(session.session_id, owners);
+      if (session.result !== null) {
+        value = value.plus(session.result);
+        totals.results = totals.results.plus(session.result);
+      }
+    }
+    early = [];
+  };
+
   for (const event of events) {
+    const date = "session" in event ? event.session.date : event.entry.date;
+    const sameDayFunding = "entry" in event && event.entry.kind === "contribution" && (!firstFundingDate || date === firstFundingDate);
+    if (!sameDayFunding) flushEarly();
     if ("session" in event) {
+      if (!units.greaterThan(0) && !firstFundingDate) {
+        early.push(event.session);
+        continue;
+      }
       snapshots.set(event.session.session_id, shares());
       if (event.session.result !== null) {
         value = value.plus(event.session.result);
@@ -204,6 +228,7 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = []) {
       continue;
     }
     const entry = event.entry;
+    if (entry.kind === "contribution" && !firstFundingDate) firstFundingDate = entry.date;
     const amount = d(entry.amount);
     switch (entry.kind) {
       case "contribution": {
@@ -260,6 +285,15 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = []) {
     }
   }
 
+  flushEarly();
+  // Nobody has funded it yet: the trip's results still show in its value.
+  for (const session of early) {
+    snapshots.set(session.session_id, []);
+    if (session.result !== null) {
+      value = value.plus(session.result);
+      totals.results = totals.results.plus(session.result);
+    }
+  }
   const price = unitValue();
   const list: FundMember[] = [...members.entries()].map(([key, m]) => {
     const owes = m.pledged.minus(m.contributed);
