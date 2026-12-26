@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useGames } from "@/hooks/useGames";
 import { useSidebets } from "@/hooks/useSidebets";
 import { usePaytables } from "@/hooks/usePaytables";
+import { CommitNumber } from "@/components/games/CommitInput";
 import { EditableField } from "@/components/games/EditableField";
 import { SidebetCard } from "@/components/games/SidebetCard";
 import { FeeScheduleGrid } from "@/components/games/FeeScheduleGrid";
@@ -83,37 +84,28 @@ export default function GameDetailPage({ params }: { params: Promise<{ gameId: s
         <p className="text-xs font-medium uppercase tracking-wide text-muted">
           {canEdit ? "Details — tap any field to edit" : "Details — view only"}
         </p>
-        <EditableField label="Name" value={game.name} readOnly={!canEdit} onSave={save("name")} />
+        <EditableField label="Name" required value={game.name} readOnly={!canEdit} onSave={save("name")} />
         <EditableField label="Casinos (pipe-delimited)" value={game.casinos} readOnly={!canEdit} onSave={save("casinos")} />
         <EditableField label="Version" value={game.version} readOnly={!canEdit} onSave={save("version")} />
         <EditableField label="Filing" value={game.filing} readOnly={!canEdit} onSave={save("filing")} />
         <EditableField label="Edge (text)" value={game.edge_text} readOnly={!canEdit} onSave={save("edge_text")} />
         <label className="block space-y-1">
           <span className="text-xs font-medium uppercase tracking-wide text-muted">Numeric edge (%)</span>
-          <input
-            defaultValue={game.edge_pct * 100}
-            inputMode="decimal"
+          <CommitNumber
+            percent
+            value={game.edge_pct}
             readOnly={!canEdit}
-            onBlur={(event) => {
-              const value = Number(event.target.value);
-              if (canEdit && Number.isFinite(value) && value / 100 !== game.edge_pct) {
-                void update(gameId, { edge_pct: value / 100 }, game._row_version);
-              }
-            }}
+            onCommit={(edge_pct) => void update(gameId, { edge_pct }, game._row_version)}
             className="h-11 w-full rounded-xl border border-border bg-surface px-3 text-base text-foreground outline-none focus:border-neutral-500"
           />
         </label>
         <label className="block space-y-1">
           <span className="text-xs font-medium uppercase tracking-wide text-muted">Exposure multiple</span>
-          <input
-            defaultValue={game.exposure_mult}
-            inputMode="decimal"
+          <CommitNumber
+            value={game.exposure_mult}
             readOnly={!canEdit}
-            onBlur={(event) => {
-              const value = Number(event.target.value);
-              if (canEdit && Number.isFinite(value) && value > 0 && value !== game.exposure_mult) {
-                void update(gameId, { exposure_mult: value }, game._row_version);
-              }
+            onCommit={(exposure_mult) => {
+              if (exposure_mult > 0) void update(gameId, { exposure_mult }, game._row_version);
             }}
             className="h-11 w-full rounded-xl border border-border bg-surface px-3 text-base text-foreground outline-none focus:border-neutral-500"
           />

@@ -43,7 +43,7 @@ export function makeListRoutes<T, TCreate, TPatch>(repoKey: keyof Repositories, 
         const data = createSchema.parse(rest);
         const repos = await getRepositoriesForUser(await requireCurrentUser());
         const repo = repos[repoKey] as unknown as CrudRepository<T, TCreate, TPatch>;
-        const created = await repo.create(data, typeof id === "string" ? id : undefined);
+        const created = await repo.create(data, typeof id === "string" && id.trim() ? id.trim() : undefined);
         return NextResponse.json(created, { status: 201 });
       } catch (err) {
         return apiError(err);

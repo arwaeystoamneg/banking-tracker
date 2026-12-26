@@ -94,4 +94,13 @@ describe("admin status", () => {
     await grantAdmin("ray", "Ray Tang", "Ray Tang");
     expect(await store.list()).toEqual([]);
   });
+
+  it("removing an admin removes every grant that matches them, however it was typed", async () => {
+    const store = memoryStore();
+    for (const id of ["damon", "Damon "]) await store.create({ name: "Damon", granted_by: "ray", granted_at: "" }, id);
+    setAdminsStoreForTests(store);
+    expect(isAdmin(await withAdminStatus(damon))).toBe(true);
+    await revokeAdmin("damon");
+    expect(isAdmin(await withAdminStatus(damon))).toBe(false);
+  });
 });

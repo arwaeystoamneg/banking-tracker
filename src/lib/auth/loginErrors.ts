@@ -27,7 +27,13 @@ export function isLoginErrorCode(value: string | null): value is LoginErrorCode 
 }
 
 export function safeLoginDestination(from: string): string {
-  if (!from.startsWith("/") || from.startsWith("//") || from.includes("\\")) return "/";
+  // URL parsing drops tabs and newlines, so "/<tab>/evil.example" would otherwise become "//evil.example".
+  if (!from.startsWith("/") || from.startsWith("//") || /[\u0000-\u001f\u007f\\]/.test(from)) return "/";
+  try {
+    if (new URL(from, "https://app.invalid").origin !== "https://app.invalid") return "/";
+  } catch {
+    return "/";
+  }
   if (from === "/login" || from.startsWith("/login?") || from.startsWith("/api/")) return "/";
   if (from === "/register" || from.startsWith("/register?")) return "/";
   return from;

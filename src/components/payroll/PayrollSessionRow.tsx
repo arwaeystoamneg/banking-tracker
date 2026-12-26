@@ -11,6 +11,7 @@ import { formatHours, sessionHours } from "@/lib/payroll";
 import { formatMoney, type Decimal } from "@/lib/decimal";
 import type { Session } from "@/lib/validation/schemas";
 import { useCurrentUser } from "@/components/providers/AuthProvider";
+import { isSessionOpen } from "@/lib/sessionHelpers";
 import { sameIdentity } from "@/lib/auth/permissions";
 import { paySlips, UNASSIGNED } from "@/lib/backing";
 import { slipPatch } from "@/components/payroll/slips";
@@ -21,7 +22,7 @@ export function PayrollSessionRow({ session, canMark, pay }: { session: Session;
   const [saving, setSaving] = useState(false);
   const [slipError, setSlipError] = useState("");
   const paid = session.payroll_paid_at !== "";
-  const open = session.time_out === "";
+  const open = isSessionOpen(session);
   // One slip per backer; only shown once the session has a split (an unassigned one is just the session).
   const slips = !open && pay && session.backing ? paySlips(session, pay) : [];
 

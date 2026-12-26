@@ -40,11 +40,16 @@ function tierContains(tier: NormalizedTier, tta: Decimal): boolean {
   return aboveMin && belowMax;
 }
 
+/** The tier a TTA falls in. Between two tiers ($100.50 with 1–100 and 101–400) it's still in the lower one. */
+function tierAt(sorted: NormalizedTier[], tta: Decimal): NormalizedTier | null {
+  return sorted.find((t) => tierContains(t, tta)) ?? sorted.filter((t) => t.tierMin.lessThanOrEqualTo(tta)).at(-1) ?? null;
+}
+
 /** Finds the tier whose [tierMin, tierMax] range contains the given TTA. Generic over uneven step sizes. */
 export function findTierForAction(tiers: FeeTier[], tta: Decimal.Value): ResolvedFeeTier | null {
   const ttaD = d(tta);
   const sorted = normalize(tiers);
-  return sorted.find((t) => tierContains(t, ttaD)) ?? null;
+  return tierAt(sorted, ttaD);
 }
 
 function findNextTier(sorted: NormalizedTier[], ttaD: Decimal): NormalizedTier | null {
@@ -80,15 +85,16 @@ export function isNearCliff(
 export function marginalRake(tiers: FeeTier[], tta: Decimal.Value): Decimal | null {
   const ttaD = d(tta);
   const sorted = normalize(tiers);
-  const current = sorted.find((t) => tierContains(t, ttaD));
+  const current = tierAt(sorted, ttaD);
   const next = findNextTier(sorted, ttaD);
   if (!next) return null;
 
   // deltaAction is the size of the smallest step that crosses the boundary: from the current tier's
   // ceiling (or, if TTA is below all tiers, from TTA itself) up to the next tier's floor.
   const fromAction = current ? current.tierMax ?? ttaD : ttaD;
-  const deltaAction = next.tierMin.minus(fromAction);
-  if (deltaAction.lessThanOrEqualTo(0)) return null;
+  // Tiers written with a shared edge (0–500, 500+) leave no step between them; a dollar is the smallest bet change.
+  const step = next.tierMin.minus(fromAction);
+  const deltaAction = step.greaterThan(0) ? step : d(1);
 
   const currentFee = current ? current.pdFee : d(0);
   const deltaFee = next.pdFee.minus(currentFee);

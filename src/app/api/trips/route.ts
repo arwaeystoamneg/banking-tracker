@@ -2,10 +2,10 @@ import { NextResponse, type NextRequest } from "next/server";
 import { apiError } from "@/lib/api/respond";
 import { AuthorizationError, requireCurrentUser } from "@/lib/auth/session";
 import { canMarkPayrollPaid } from "@/lib/payroll";
-import { todayDateString } from "@/lib/dates";
+import { cardroomToday } from "@/lib/dates";
 import { tripStartSchema } from "@/lib/tripFund";
 import { listTripRecords, startTrip } from "@/lib/tripRecords";
-import { canSeeFunds, refreshFundBacking } from "@/lib/api/tripFundAccess";
+import { canSeeFunds, refreshFundBackingAfterSave } from "@/lib/api/tripFundAccess";
 
 export const dynamic = "force-dynamic";
 
@@ -26,8 +26,8 @@ export async function POST(request: NextRequest) {
     const user = await requireCurrentUser();
     if (!canMarkPayrollPaid(user)) throw new AuthorizationError("Only Ray or an admin can start a trip");
     const { name, started_on, fund_backs } = tripStartSchema.parse(await request.json());
-    const trip = await startTrip(name, started_on ?? todayDateString(), user.name, fund_backs);
-    const backing = fund_backs ? await refreshFundBacking(trip.name, user) : null;
+    const trip = await startTrip(name, started_on ?? cardroomToday(), user.name, fund_backs);
+    const backing = fund_backs ? await refreshFundBackingAfterSave(trip.name, user) : null;
     return NextResponse.json({ ...trip, backing });
   } catch (err) {
     return apiError(err);

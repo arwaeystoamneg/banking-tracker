@@ -42,7 +42,8 @@ export function ReimbursementForm({ item, fromSession }: { item?: Reimbursement;
     return isAccount ? { id: user.userId, name: user.name } : { id: people[0]?.id ?? "", name: "" };
   }, [item, fromSession, isAccount, user.userId, user.name, people]);
 
-  const [payeeChoice, setPayeeChoice] = useState(() => choiceFor(initialPayee, people));
+  const [firstChoice] = useState(() => choiceFor(initialPayee, people));
+  const [payeeChoice, setPayeeChoice] = useState(firstChoice);
   const [otherName, setOtherName] = useState(() => (choiceFor(initialPayee, people) === OTHER ? initialPayee.name : ""));
   const [amount, setAmount] = useState(() => (item ? String(item.amount) : ""));
   const [reason, setReason] = useState(() => item?.reason ?? "");
@@ -90,12 +91,13 @@ export function ReimbursementForm({ item, fromSession }: { item?: Reimbursement;
         reason: reason.trim(),
         date,
         session_id: sessionId,
-        ...(payeeLocked ? {} : payee),
+        // Left alone when it wasn't touched: an older row may spell the name differently from the team list.
+        ...(payeeLocked || (item && payeeChoice === firstChoice && (payeeChoice !== OTHER || payee.payee === item.payee.trim())) ? {} : payee),
         ...(isAccount ? {} : { requested_by: requestedBy.trim() }),
       };
 
       if (item) {
-        await update(item.reimbursement_id, fields, item._row_version);
+        await update(item.reimbursement_id, fields, item._row_version, item);
         router.replace(`/reimbursements/${item.reimbursement_id}`);
         return;
       }

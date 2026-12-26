@@ -30,7 +30,25 @@ function titleCase(key: string): string {
 
 /** Grouping key for a person's name — case/accent/punctuation/whitespace insensitive. */
 export function normalizePersonKey(raw: string): string {
-  return base(raw);
+  // A name with no Latin letters or digits keeps its own spelling; an empty key would drop the person from stats.
+  return base(raw) || raw.trim().toLowerCase();
+}
+
+/**
+ * Looks up the account behind a typed name, from rows that carry both. Someone first typed in by name who later got an
+ * account is then one person, not two. Undefined when no account, or more than one, goes by that name.
+ */
+export function idsByName(people: { id: string; name: string }[]): (name: string) => string | undefined {
+  const ids = new Map<string, Set<string>>();
+  for (const { id, name } of people) {
+    const key = name.trim().toLowerCase();
+    if (!id.trim() || !key) continue;
+    ids.set(key, (ids.get(key) ?? new Set()).add(id.trim().toLowerCase()));
+  }
+  return (name) => {
+    const found = ids.get(name.trim().toLowerCase());
+    return found?.size === 1 ? [...found][0] : undefined;
+  };
 }
 
 /** Display form for a person — one consistent capitalization for whatever variants were entered. */

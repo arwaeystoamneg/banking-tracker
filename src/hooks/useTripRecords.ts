@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { refreshTabCache } from "@/offline/cache";
 import type { FundEntry, FundEntryCreate, TripRecord } from "@/lib/tripFund";
 
@@ -16,6 +16,10 @@ export interface BackingResult {
   skippedPaid: number;
   /** Owed reimbursements on the trip whose backers were brought in line. */
   reimbursements?: number;
+  /** Rows someone else changed at the same moment, left as they were. */
+  missed?: number;
+  /** The money was saved but the backers weren't updated. */
+  failed?: boolean;
 }
 
 async function send<T = unknown>(url: string, method: string, body?: unknown): Promise<T> {
@@ -72,11 +76,23 @@ export function useTripFund(trip: string) {
       await refresh();
     }
   };
+  // Ids for entries being sent, kept until they save: tapping Save again after an error re-sends the same entries.
+  const sending = useRef(new Map<string, string[]>());
+  const add = async (entries: FundEntryCreate[]) => {
+    const what = JSON.stringify(entries);
+    const ids = sending.current.get(what) ?? entries.map(() => `tf_${crypto.randomUUID()}`);
+    sending.current.set(what, ids);
+    const result = await run(() =>
+      send<{ backing: BackingResult[] }>("/api/trip-fund", "POST", entries.map((entry, index) => ({ ...entry, entry_id: ids[index] }))),
+    );
+    sending.current.delete(what);
+    return result;
+  };
   return {
     entries: query.data ?? [],
     isLoading: query.isLoading,
     error: query.error,
-    add: (entries: FundEntryCreate[]) => run(() => send<{ backing: BackingResult[] }>("/api/trip-fund", "POST", entries)),
+    add,
     confirm: (entry: FundEntry) => run(() => send(`/api/trip-fund/${encodeURIComponent(entry.entry_id)}`, "PATCH")),
     remove: (entry: FundEntry) =>
       run(() => send(`/api/trip-fund/${encodeURIComponent(entry.entry_id)}`, "DELETE", { expectedVersion: entry._row_version })),

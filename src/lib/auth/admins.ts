@@ -44,6 +44,7 @@ async function store(): Promise<AdminsStore> {
       tabConfig: ADMINS_TAB,
       makeId: noId,
       rowSchema: adminGrantSchema,
+      removeEveryMatch: true,
     });
   } else {
     const { createMockRepository } = await import("@/lib/repositories/mock/mockRepository");
@@ -85,12 +86,14 @@ export async function grantAdmin(id: string, name: string, grantedBy: string): P
   const accountId = normalize(id);
   if (accountId === OWNER_ACCOUNT_ID) return;
   const repo = await store();
-  if (await repo.get(accountId)) return;
+  if ((await (repo.listFresh ?? repo.list)()).some((grant) => normalize(grant.admin_id) === accountId)) return;
   await repo.create({ name, granted_by: grantedBy, granted_at: new Date().toISOString() }, accountId);
 }
 
 export async function revokeAdmin(id: string): Promise<void> {
   const repo = await store();
-  const grant = await repo.get(normalize(id));
-  if (grant) await repo.remove(grant.admin_id, grant._row_version);
+  // Every row that listAdminIds would match, however the id was typed ("Damon", "damon "): one left behind keeps
+  // the person an admin.
+  const grants = (await (repo.listFresh ?? repo.list)()).filter((grant) => normalize(grant.admin_id) === normalize(id));
+  for (const grant of grants) await repo.remove(grant.admin_id, grant._row_version);
 }

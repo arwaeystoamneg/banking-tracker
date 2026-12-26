@@ -64,10 +64,13 @@ export function TripFund({ trip }: { trip: string }) {
   const owners = summary.members.filter((m) => m.share.greaterThan(0) || m.contributed.greaterThan(0) || m.pledged.greaterThan(0));
   const fundBacks = record?.fund_backs ?? false;
   const describe = (result: BackingResult | null | undefined) =>
-    result
+    result?.failed
+      ? "Saved, but the backers weren't updated. Tap “Update backers now” to try again."
+      : result
       ? `${result.updated} session${result.updated === 1 ? "" : "s"} now backed by the owners' shares` +
         (result.reimbursements ? `, ${result.reimbursements} reimbursement${result.reimbursements === 1 ? "" : "s"} too` : "") +
-        (result.skippedPaid ? `; ${result.skippedPaid} with a slip already paid kept their backers.` : ".")
+        (result.skippedPaid ? `; ${result.skippedPaid} with a slip already paid kept their backers.` : ".") +
+        (result.missed ? ` ${result.missed} changed at the same moment; tap “Update backers now” again.` : "")
       : "";
 
   async function act(work: () => Promise<unknown>) {
@@ -139,7 +142,7 @@ export function TripFund({ trip }: { trip: string }) {
 
       {recording ? (
         canEdit ? (
-          <RecordForm trip={trip} onAdd={(list) => add(list).then(() => undefined)} onClose={() => setRecording(false)} />
+          <RecordForm trip={trip} onAdd={(list) => add(list).then((result) => setBackingNote(result.backing.some((b) => b.failed || b.missed) ? describe(result.backing.find((b) => b.failed || b.missed)) : ""))} onClose={() => setRecording(false)} />
         ) : (
           <SelfContributionForm trip={trip} onAdd={(list) => add(list).then(() => undefined)} onClose={() => setRecording(false)} />
         )

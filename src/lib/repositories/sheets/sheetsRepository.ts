@@ -1,21 +1,23 @@
 import "server-only";
 import { z } from "zod";
-import { ConflictError, NotFoundError, type CrudRepository } from "@/lib/repositories/types";
+import { ConflictError, DuplicateRowError, NotFoundError, type CrudRepository } from "@/lib/repositories/types";
 import { getSheetId, getSheetsClient } from "@/lib/repositories/sheets/client";
 import {
   ensureColumnCount,
   ensureWorksheet,
   fetchAllTabsFresh,
   fetchAllTabsRaw,
+  forgetWorksheets,
   invalidateSheetCache,
   sheetIdFor,
 } from "@/lib/repositories/sheets/loader";
 import {
   fullTabRange,
   objectToSheetRow,
-  sheetRowsToObjects,
   sheetRowsToObjectsWithPositions,
+  type PositionedSheetRow,
 } from "@/lib/repositories/sheets/rowMapper";
+import { isMissingSheetRangeError } from "@/lib/repositories/sheets/googleErrors";
 import type { TabConfig } from "@/lib/repositories/sheets/tabs";
 import { salvagePaytableRow, rowVersionMatches } from "@/lib/paytableRow";
 
@@ -54,6 +56,8 @@ export function createSheetsRepository<T extends { _row_version: number }, TCrea
   makeId: () => string;
   rowSchema: z.ZodType<T>;
   spreadsheetId?: string;
+  /** Deleting an id clears every row that has it, even rows that differ (Admins: one leftover row keeps the access). */
+  removeEveryMatch?: boolean;
 }): CrudRepository<T, TCreate, TPatch> {
   const { tab, tabConfig, makeId, rowSchema, spreadsheetId = getSheetId() } = config;
 
@@ -62,6 +66,16 @@ export function createSheetsRepository<T extends { _row_version: number }, TCrea
    * duplicate check, and the version check together, so a save costs one Sheets read instead of several.
    */
   async function readTabFresh(): Promise<string[][]> {
+    try {
+      return await readTabOnce();
+    } catch (err) {
+      if (!isMissingSheetRangeError(err)) throw err;
+      forgetWorksheets(spreadsheetId);
+      return readTabOnce();
+    }
+  }
+
+  async function readTabOnce(): Promise<string[][]> {
     await withRowLock(`${spreadsheetId}:${tabConfig.tabName}:ensure-tab`, async () => {
       await ensureWorksheet(spreadsheetId, tabConfig.tabName, tabConfig.headers.length);
     });
@@ -105,7 +119,18 @@ export function createSheetsRepository<T extends { _row_version: number }, TCrea
 
   function parseRows(raw: string[][]): T[] {
     const listed: T[] = [];
-    for (const row of sheetRowsToObjects(tabConfig, raw)) {
+    const seen = new Map<string, Set<string>>();
+    for (const { value: row, sheetRowNumber } of sheetRowsToObjectsWithPositions(tabConfig, raw)) {
+      const id = String(row[tabConfig.idField] ?? "");
+      if (!id) {
+        console.warn(`${tabConfig.tabName} row ${sheetRowNumber} has no ${tabConfig.idField}; skipped`);
+        continue;
+      }
+      // The same row saved twice (one create reaching two servers at once) counts once.
+      const copies = seen.get(id) ?? new Set<string>();
+      const fingerprint = JSON.stringify(row);
+      if (copies.has(fingerprint)) continue;
+      seen.set(id, copies.add(fingerprint));
       const parsed = rowSchema.safeParse(row);
       if (parsed.success) {
         listed.push(parsed.data);
@@ -113,10 +138,44 @@ export function createSheetsRepository<T extends { _row_version: number }, TCrea
       }
       if (tab === "Paytables") {
         const salvaged = salvagePaytableRow(row);
-        if (salvaged) listed.push(salvaged as unknown as T);
+        if (salvaged) {
+          listed.push(salvaged as unknown as T);
+          continue;
+        }
       }
+      const fields = parsed.error.issues.map((issue) => issue.path.join(".")).join(", ");
+      console.warn(`${tabConfig.tabName} row ${sheetRowNumber} can't be read (${fields}); skipped`);
     }
     return listed;
+  }
+
+  /**
+   * The sheet rows an edit of `id` made against `expectedVersion` applies to. Usually one. Exact copies are all
+   * changed together so they can't drift apart; differing rows with one id are told apart by version, or refused.
+   */
+  function rowsToChange(values: string[][], id: string, expectedVersion: number): PositionedSheetRow[] {
+    const matches = sheetRowsToObjectsWithPositions(tabConfig, values).filter(({ value }) => value[tabConfig.idField] === id.trim());
+    if (matches.length < 2) return matches;
+    const current = matches.filter(({ value }) => rowVersionMatches(value._row_version, expectedVersion));
+    if (current.length === 0) return matches.slice(0, 1);
+    if (new Set(current.map(({ value }) => JSON.stringify(value))).size > 1) throw new DuplicateRowError(tab, id);
+    return current;
+  }
+
+  /**
+   * Only the cells this save changes (plus the version). Rewriting the whole row would replace whatever someone typed
+   * into the sheet by hand — another column, a formula, a format — with this server's reading of it.
+   */
+  function changedCells(targets: PositionedSheetRow[], headers: string[], row: T, patch: object) {
+    const serialized = objectToSheetRow(tabConfig, row as unknown as Record<string, unknown>, headers);
+    const changed = new Set([...Object.keys(patch), "_row_version"]);
+    return targets.flatMap(({ sheetRowNumber }) =>
+      headers.flatMap((header, index) =>
+        changed.has(header) && tabConfig.headers.includes(header)
+          ? [{ range: `${tabConfig.tabName}!${columnLetter(index + 1)}${sheetRowNumber}`, values: [[serialized[index]]] }]
+          : [],
+      ),
+    );
   }
 
   /** Shared, possibly a few seconds old — fine for showing lists. */
@@ -178,8 +237,8 @@ export function createSheetsRepository<T extends { _row_version: number }, TCrea
       const sheets = getSheetsClient();
       const values = await readTabFresh();
       const headers = await ensureHeaders(values);
-      const positionedRows = sheetRowsToObjectsWithPositions(tabConfig, values);
-      const positioned = positionedRows.find(({ value }) => value[tabConfig.idField] === id);
+      const targets = rowsToChange(values, id, expectedVersion);
+      const positioned = targets[0];
       if (!positioned) throw new NotFoundError(tab, id);
 
       const existing = positioned.value;
@@ -195,17 +254,7 @@ export function createSheetsRepository<T extends { _row_version: number }, TCrea
         _row_version: existingVersion + 1,
       };
       const parsed = rowSchema.parse(updated);
-      // Write only the cells this save changes (plus the version). Rewriting the whole row would replace
-      // whatever someone typed into the sheet by hand — another column, a formula, a format — with this
-      // server's reading of it.
-      const serialized = objectToSheetRow(tabConfig, parsed as unknown as Record<string, unknown>, headers);
-      const changed = new Set([...Object.keys(patch as object), "_row_version"]);
-      const sheetRowNumber = positioned.sheetRowNumber;
-      const data = headers.flatMap((header, index) =>
-        changed.has(header) && tabConfig.headers.includes(header)
-          ? [{ range: `${tabConfig.tabName}!${columnLetter(index + 1)}${sheetRowNumber}`, values: [[serialized[index]]] }]
-          : [],
-      );
+      const data = changedCells(targets, headers, parsed, patch as object);
       await sheets.spreadsheets.values.batchUpdate({
         spreadsheetId,
         requestBody: { valueInputOption: "RAW", data },
@@ -216,6 +265,44 @@ export function createSheetsRepository<T extends { _row_version: number }, TCrea
       });
     },
 
+    async updateMany(edits) {
+      const skipped: string[] = [];
+      if (edits.length === 0) return { skipped };
+      // Take every row's lock (in one fixed order, so two bulk saves can't wait on each other forever).
+      const ids = [...new Set(edits.map((edit) => edit.id))].sort();
+      const locked = ids.reduceRight<() => Promise<void>>(
+        (next, id) => () => withRowLock(`${spreadsheetId}:${tabConfig.tabName}:${id}`, next),
+        async () => {
+          const values = await readTabFresh();
+          const headers = await ensureHeaders(values);
+          const data: { range: string; values: (string | number)[][] }[] = [];
+          for (const { id, patch, expectedVersion } of edits) {
+            let targets: PositionedSheetRow[];
+            try {
+              targets = rowsToChange(values, id, expectedVersion);
+            } catch (err) {
+              if (!(err instanceof DuplicateRowError)) throw err;
+              targets = [];
+            }
+            const existing = targets[0]?.value;
+            const parsed = existing && existing._row_version === expectedVersion
+              ? rowSchema.safeParse({ ...existing, ...(patch as object), [tabConfig.idField]: id, _row_version: expectedVersion + 1 })
+              : null;
+            if (!parsed?.success) {
+              skipped.push(id);
+              continue;
+            }
+            data.push(...changedCells(targets, headers, parsed.data, patch as object));
+          }
+          if (data.length === 0) return;
+          await getSheetsClient().spreadsheets.values.batchUpdate({ spreadsheetId, requestBody: { valueInputOption: "RAW", data } });
+          invalidateSheetCache(spreadsheetId);
+        },
+      );
+      await locked();
+      return { skipped };
+    },
+
     async remove(id, expectedVersion) {
       return withRowLock(`${spreadsheetId}:${tabConfig.tabName}:${id}`, async () => {
       const sheets = getSheetsClient();
@@ -224,11 +311,12 @@ export function createSheetsRepository<T extends { _row_version: number }, TCrea
         range: fullTabRange(tabConfig.tabName),
       });
       const values = (res.data.values as string[][] | undefined) ?? [];
-      const positioned = sheetRowsToObjectsWithPositions(tabConfig, values).find(
-        ({ value }) => value[tabConfig.idField] === id,
-      );
+      const targets = config.removeEveryMatch
+        ? sheetRowsToObjectsWithPositions(tabConfig, values).filter(({ value }) => value[tabConfig.idField] === id.trim())
+        : rowsToChange(values, id, expectedVersion);
+      const positioned = targets[0];
       if (!positioned) return;
-      if (!rowVersionMatches(positioned.value._row_version, expectedVersion)) {
+      if (!config.removeEveryMatch && !rowVersionMatches(positioned.value._row_version, expectedVersion)) {
         throw new ConflictError(tab, id, rowSchema.safeParse(positioned.value).success
           ? rowSchema.parse(positioned.value)
           : positioned.value);
@@ -236,10 +324,13 @@ export function createSheetsRepository<T extends { _row_version: number }, TCrea
 
       // Clear instead of deleting the dimension. Stable physical row numbers prevent concurrent
       // deletes from shifting another request's target; blank rows are preserved by the mapper.
-      await sheets.spreadsheets.values.clear({
-        spreadsheetId,
-        range: `${tabConfig.tabName}!A${positioned.sheetRowNumber}:${columnLetter(values[0]?.length ?? tabConfig.headers.length)}${positioned.sheetRowNumber}`,
-      });
+      const lastColumn = columnLetter(values[0]?.length ?? tabConfig.headers.length);
+      for (const { sheetRowNumber } of targets) {
+        await sheets.spreadsheets.values.clear({
+          spreadsheetId,
+          range: `${tabConfig.tabName}!A${sheetRowNumber}:${lastColumn}${sheetRowNumber}`,
+        });
+      }
       invalidateSheetCache(spreadsheetId);
       });
     },

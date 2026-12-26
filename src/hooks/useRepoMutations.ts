@@ -21,9 +21,9 @@ export function useRepoMutations(tab: QueueTab) {
       void flushQueue();
       return tempId;
     },
-    async update(id: string, patch: Record<string, unknown>, expectedVersion: number): Promise<void> {
+    async update(id: string, patch: Record<string, unknown>, expectedVersion: number, original?: Record<string, unknown>): Promise<void> {
       assertWritable();
-      await enqueueUpdate(tab, id, patch, expectedVersion);
+      await enqueueUpdate(tab, id, patch, expectedVersion, original);
       void flushQueue();
     },
     async remove(id: string): Promise<void> {

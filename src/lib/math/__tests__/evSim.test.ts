@@ -25,10 +25,16 @@ describe("simulateSessions", () => {
   });
 
   it("simulated EV/round converges to the analytic edge·booked − collection", () => {
-    const r = simulateSessions(input({ sessions: 8000, roundsPerSession: 60 }));
+    const r = simulateSessions(input({ bank: 1e9, sessions: 8000, roundsPerSession: 60 }));
     const analytic = 0.011 * 2000 + 0.05 * 200 - 5; // 22 + 10 - 5 = 27
     expect(r.evPerRound).toBeCloseTo(analytic, 0);
     expect(r.rounds).toBe(8000 * 60);
+  });
+
+  it("ends a session at zero chips, so it never loses more than the bank", () => {
+    const r = simulateSessions(input({ layers: [{ booked: 3200, edge: 0.01, sigma: 1 }] }));
+    expect(r.riskOfRuin).toBeGreaterThan(0.1);
+    expect(r.p5SessionPnl).toBe(-8000);
   });
 
   it("produces a positive SD and a plausible percentile ordering", () => {

@@ -14,7 +14,10 @@ function getSecret(): string {
 
 function getSigningSecret(): string {
   const secret = process.env.AUTH_COOKIE_SECRET;
-  if (secret && secret.length >= 32) return secret;
+  if (secret && secret.length >= 32) {
+    if (secret.startsWith("change-me")) console.error("AUTH_COOKIE_SECRET is still the example value; set a random one");
+    return secret;
+  }
   if (process.env.NODE_ENV !== "production") return `development-only:${getSecret()}`;
   throw new Error("AUTH_COOKIE_SECRET must be set to at least 32 random characters");
 }

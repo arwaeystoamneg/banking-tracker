@@ -1,12 +1,25 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { z } from "zod";
 import { apiError } from "@/lib/api/respond";
 import { AuthorizationError, InputError, requireCurrentUser } from "@/lib/auth/session";
+import { listTeamMembers } from "@/lib/auth/accounts";
+import type { TeamMember } from "@/lib/auth/types";
 import { canMarkPayrollPaid } from "@/lib/payroll";
 import { fundEntryCreateSchema } from "@/lib/tripFund";
 import { addFundEntry, listFundEntries } from "@/lib/tripRecords";
-import { canSeeFunds, refreshFundBacking } from "@/lib/api/tripFundAccess";
+import { canSeeFunds, refreshFundBackingAfterSave } from "@/lib/api/tripFundAccess";
 
 export const dynamic = "force-dynamic";
+
+const entryId = z.string().regex(/^tf_[0-9a-f-]{36}$/);
+
+/** The teammate an entry names, however they were picked, so one person's money is never split between two owners. */
+function fundPerson(entry: { person: string; person_id: string }, team: TeamMember[]): { person: string; person_id: string } {
+  const id = entry.person_id.toLowerCase();
+  const typed = entry.person.replace(/\s+/g, " ").toLowerCase();
+  const member = id ? team.find((person) => person.id === id) : team.find((person) => typed && (person.name.trim().toLowerCase() === typed || person.id === typed));
+  return member ? { person: member.name, person_id: member.id } : { person: entry.person, person_id: "" };
+}
 
 /** GET ?trip=<name>: that trip's fund ledger. Everyone on the team can see it; demo and pending see nothing. */
 export async function GET(request: NextRequest) {
@@ -32,20 +45,22 @@ export async function POST(request: NextRequest) {
     const raw = Array.isArray(body) ? body : [body];
     if (raw.length === 0 || raw.length > 30) throw new InputError("Send 1 to 30 entries");
     const parsed = raw.map((entry) => fundEntryCreateSchema.parse(entry));
+    const ids = raw.map((entry) => entryId.optional().parse(entry?.entry_id));
     const editor = canMarkPayrollPaid(user);
+    const team = editor ? await listTeamMembers() : [];
     if (!editor && (parsed.length !== 1 || parsed[0].kind !== "contribution")) {
       throw new AuthorizationError("You can send in your own contribution; Ray or an admin records the rest");
     }
     const saved = [];
-    for (const entry of parsed) {
+    for (const [index, entry] of parsed.entries()) {
       saved.push(
         editor
-          ? await addFundEntry(entry, user.name)
-          : await addFundEntry({ ...entry, person: user.name, person_id: user.userId }, user.name, true),
+          ? await addFundEntry({ ...entry, ...fundPerson(entry, team) }, user.name, false, ids[index])
+          : await addFundEntry({ ...entry, person: user.name, person_id: user.userId }, user.name, true, ids[index]),
       );
     }
     const trips = [...new Set(parsed.map((entry) => entry.trip))];
-    const backing = editor ? await Promise.all(trips.map((trip) => refreshFundBacking(trip, user))) : [];
+    const backing = editor ? await Promise.all(trips.map((trip) => refreshFundBackingAfterSave(trip, user))) : [];
     return NextResponse.json({ saved, backing });
   } catch (err) {
     return apiError(err);

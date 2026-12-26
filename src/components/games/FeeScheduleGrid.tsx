@@ -2,38 +2,10 @@
 
 import { useFeeSchedules } from "@/hooks/useFeeSchedules";
 import { Button } from "@/components/ui/Button";
+import { CommitInput, CommitNumber } from "@/components/games/CommitInput";
 import type { FeeSchedule } from "@/lib/validation/schemas";
 
-function NumberCell({
-  value,
-  onCommit,
-  placeholder,
-  width = "w-20",
-  readOnly = false,
-}: {
-  value: number | null;
-  onCommit: (n: number | null) => void;
-  placeholder?: string;
-  width?: string;
-  readOnly?: boolean;
-}) {
-  return (
-    <input
-      defaultValue={value ?? ""}
-      placeholder={placeholder}
-      inputMode="decimal"
-      readOnly={readOnly}
-      onBlur={(e) => {
-        if (readOnly) return;
-        const raw = e.target.value.trim();
-        const next = raw === "" ? null : Number(raw);
-        if (next !== null && !Number.isFinite(next)) return;
-        if (next !== value) onCommit(next);
-      }}
-      className={`h-10 ${width} rounded-lg border border-border bg-surface px-2 text-sm text-foreground outline-none focus:border-neutral-500`}
-    />
-  );
-}
+const CELL = "h-10 w-full rounded-lg border border-border bg-surface px-2 text-sm text-foreground outline-none focus:border-neutral-500";
 
 export function FeeScheduleGrid({ gameId, readOnly = false }: { gameId: string; readOnly?: boolean }) {
   const { feeSchedules, isLoading, create, update, remove } = useFeeSchedules(gameId);
@@ -59,11 +31,11 @@ export function FeeScheduleGrid({ gameId, readOnly = false }: { gameId: string; 
           {rows.map((row) => (
             <div key={row.schedule_id} className="rounded-xl border border-border bg-surface p-3">
               <div className="mb-2 flex items-center justify-between gap-2">
-                <input
+                <CommitInput
                   readOnly={readOnly}
-                  defaultValue={row.option_label}
+                  value={row.option_label}
                   placeholder="Option label"
-                  onBlur={(e) => e.target.value !== row.option_label && patch(row, { option_label: e.target.value })}
+                  onCommit={(option_label) => patch(row, { option_label })}
                   className="h-9 flex-1 rounded-lg border border-border bg-background px-2 text-sm text-foreground outline-none focus:border-neutral-500"
                 />
                 {!readOnly ? (
@@ -75,21 +47,21 @@ export function FeeScheduleGrid({ gameId, readOnly = false }: { gameId: string; 
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 <label className="text-xs text-muted">
                   Min
-                  <NumberCell value={row.tier_min} onCommit={(n) => patch(row, { tier_min: n ?? 0 })} width="w-full" readOnly={readOnly} />
+                  <CommitNumber value={row.tier_min} onCommit={(n) => patch(row, { tier_min: n })} readOnly={readOnly} className={CELL} />
                 </label>
                 <label className="text-xs text-muted">
                   Max (blank = open)
-                  <NumberCell value={row.tier_max} onCommit={(n) => patch(row, { tier_max: n })} width="w-full" readOnly={readOnly} />
+                  <CommitNumber value={row.tier_max} onCommit={(n) => patch(row, { tier_max: n })} onBlank={() => row.tier_max !== null && patch(row, { tier_max: null })} readOnly={readOnly} className={CELL} />
                 </label>
                 <label className="text-xs text-muted">
                   PD fee
-                  <NumberCell value={row.pd_fee} onCommit={(n) => patch(row, { pd_fee: n ?? 0 })} width="w-full" readOnly={readOnly} />
+                  <CommitNumber value={row.pd_fee} onCommit={(n) => patch(row, { pd_fee: n })} readOnly={readOnly} className={CELL} />
                 </label>
                 <label className="text-xs text-muted">
                   Basis
                   <select
                     disabled={readOnly}
-                    defaultValue={row.basis}
+                    value={row.basis}
                     onChange={(e) => patch(row, { basis: e.target.value as "flat" | "tta" })}
                     className="h-10 w-full rounded-lg border border-border bg-background px-2 text-sm text-foreground outline-none focus:border-neutral-500"
                   >

@@ -70,7 +70,8 @@ export function useRoomColors() {
    * changing (dragging in a color picker reports every step), and a failed save puts the old color back.
    */
   const setColor = useCallback((room: string, color: string, onError?: () => void) => {
-    const saved = lastSaved[room] ?? roomHex(room, snapshot());
+    // Kept from before the first step of a drag, so a failed save goes back to the real color, not the step before.
+    const saved = (lastSaved[room] ??= roomHex(room, snapshot()));
     publish({ ...snapshot(), [room]: color });
     clearTimeout(pending[room]);
     pending[room] = setTimeout(async () => {

@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { Decimal, d } from "@/lib/decimal";
+import { idsByName } from "@/lib/names";
+import { inputDate, sheetDate } from "@/lib/validation/schemas";
 
 /**
  * Trips Ray starts by name (the `Trips` tab), so a trip exists before anyone logs a session in it, and each
@@ -8,12 +10,11 @@ import { Decimal, d } from "@/lib/decimal";
  * queue, so nothing here can get in the way of logging a session.
  */
 
-const dateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
 export const tripRecordSchema = z.object({
   trip_key: z.string().trim().min(1),
   name: z.string().trim().default(""),
-  started_on: z.string().default(""),
+  started_on: sheetDate.default(""),
   started_by: z.string().default(""),
   started_at: z.string().default(""),
   /** When on, each of the trip's unpaid sessions is backed by the fund's owners in their shares. */
@@ -24,7 +25,7 @@ export type TripRecord = z.infer<typeof tripRecordSchema>;
 
 export const tripStartSchema = z.object({
   name: z.string().trim().min(1).max(60),
-  started_on: dateString.optional(),
+  started_on: inputDate.optional(),
   fund_backs: z.boolean().optional(),
 });
 
@@ -51,14 +52,15 @@ export const FUND_CATEGORIES = ["Hotel", "Travel", "Food", "Bankroll", "Pay", "O
 export const fundEntrySchema = z.object({
   entry_id: z.string().trim().min(1),
   trip: z.string().trim().default(""),
-  date: z.string().default(""),
+  date: sheetDate.default(""),
   kind: z.preprocess(
     (value) => (typeof value === "string" ? value.trim().toLowerCase() : value),
-    z.enum(FUND_KINDS).catch("contribution"),
+    // Also reads the names the app shows ("Paid out"). Anything else is skipped: a guess could count money out as money in.
+    z.preprocess((value) => FUND_KINDS.find((kind) => FUND_KIND_LABELS[kind].toLowerCase() === value) ?? value, z.enum(FUND_KINDS)),
   ),
   person: z.string().trim().default(""),
   person_id: z.string().trim().default(""),
-  amount: z.number().nonnegative().catch(0),
+  amount: z.number().nonnegative(),
   category: z.string().trim().default(""),
   note: z.string().default(""),
   recorded_by: z.string().default(""),
@@ -72,7 +74,7 @@ export type FundEntry = z.infer<typeof fundEntrySchema>;
 export const fundEntryCreateSchema = z
   .object({
     trip: z.string().trim().min(1),
-    date: dateString,
+    date: inputDate,
     kind: z.enum(FUND_KINDS),
     person: z.string().trim().max(80).default(""),
     person_id: z.string().trim().max(80).default(""),
@@ -150,14 +152,46 @@ function personKey(entry: Pick<FundEntry, "person" | "person_id">): string {
   return entry.person_id.trim().toLowerCase() || `name:${entry.person.trim().toLowerCase()}`;
 }
 
-type LedgerEvent =
-  | { at: string; order: number; entry: FundEntry }
-  | { at: string; order: number; session: FundSession };
+type LedgerEvent = { at: string; entry: FundEntry } | { at: string; session: FundSession };
+
+/**
+ * Everything on the trip in the order the fund counts it. Day by day: money in and costs as recorded, then the
+ * day's sessions, then money returned (settling up pays out what the fund is worth after those sessions). A
+ * contribution recorded after a refund that day starts from what the refund left.
+ *
+ * Anything from before the first contribution's date (often the starting bank is recorded a few days late), and that
+ * day's own costs, belong to whoever put money in that first day, so they come right after those contributions.
+ */
+function ledgerEvents(entries: FundEntry[], sessions: FundSession[]): LedgerEvent[] {
+  const fundedOn = entries.filter((entry) => entry.kind === "contribution").map((entry) => entry.date).sort()[0] ?? "";
+  const firstRefund = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.kind !== "refund") continue;
+    const first = firstRefund.get(entry.date);
+    if (first === undefined || entry.recorded_at < first) firstRefund.set(entry.date, entry.recorded_at);
+  }
+  const position = (date: string, phase: number, sub: number, time: string) =>
+    `${date < fundedOn ? fundedOn : date}|${phase}|${date}|${sub}|${time}`;
+  const entryPosition = (entry: FundEntry) => {
+    const { date, recorded_at: at } = entry;
+    if (entry.kind === "contribution") {
+      const refunded = firstRefund.get(date);
+      return position(date, date > fundedOn && refunded !== undefined && refunded < at ? 4 : 0, 0, at);
+    }
+    if (date < fundedOn) return position(date, 1, 0, at);
+    if (entry.kind === "refund") return position(date, 4, 0, at);
+    return position(date, date === fundedOn ? 1 : 0, 0, at);
+  };
+  return [
+    ...entries.map((entry) => ({ at: entryPosition(entry), entry })),
+    ...sessions.map((session) => ({ at: position(session.date, session.date < fundedOn ? 1 : 2, 1, session.time_in), session })),
+  ].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+}
 
 /**
  * Walks the fund in time order. Money comes in by buying units at the fund's current value per unit, so
  * someone who joins after a winning (or losing) stretch owns only their fair part from then on, and session
- * results change what every unit is worth. On a given date fund entries come before that day's sessions.
+ * results change what every unit is worth. See ledgerEvents for the order within a day.
  * Returns the end state and each session's ownership snapshot (who owned what when it started).
  */
 export function fundLedger(entries: FundEntry[], sessions: FundSession[] = []) {
@@ -170,8 +204,10 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = []) {
   const snapshots = new Map<string, FundShare[]>();
   const confirmed = entries.filter((entry) => entry.status !== "pending");
 
+  const idOf = idsByName(confirmed.map((entry) => ({ id: entry.person_id, name: entry.person })));
   const member = (entry: FundEntry) => {
-    const key = personKey(entry);
+    // Someone recorded once from the team list and once by typing their name is one person.
+    const key = entry.person_id.trim() ? personKey(entry) : (idOf(entry.person) ?? personKey(entry));
     const existing = members.get(key);
     if (existing) {
       if (entry.person_id && entry.person) existing.name = entry.person;
@@ -189,37 +225,8 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = []) {
           .map(([key, m]) => ({ key, name: m.name, pct: m.units.dividedBy(units).times(100).toNumber() }))
       : [];
 
-  const events: LedgerEvent[] = [
-    ...confirmed.map((entry) => ({ at: `${entry.date}|0|${entry.recorded_at}`, order: 0, entry })),
-    ...sessions.map((session) => ({ at: `${session.date}|1|${session.time_in}`, order: 1, session })),
-  ].sort((a, b) => a.at.localeCompare(b.at));
-
-  // Sessions played before anyone has put money in belong to whoever funds it first (often the starting bank is
-  // recorded a few days late): they're held until the first day's contributions are in, then counted.
-  let early: FundSession[] = [];
-  let firstFundingDate = "";
-  const flushEarly = () => {
-    if (early.length === 0 || !units.greaterThan(0)) return;
-    const owners = shares();
-    for (const session of early) {
-      snapshots.set(session.session_id, owners);
-      if (session.result !== null) {
-        value = value.plus(session.result);
-        totals.results = totals.results.plus(session.result);
-      }
-    }
-    early = [];
-  };
-
-  for (const event of events) {
-    const date = "session" in event ? event.session.date : event.entry.date;
-    const sameDayFunding = "entry" in event && event.entry.kind === "contribution" && (!firstFundingDate || date === firstFundingDate);
-    if (!sameDayFunding) flushEarly();
+  for (const event of ledgerEvents(confirmed, sessions)) {
     if ("session" in event) {
-      if (!units.greaterThan(0) && !firstFundingDate) {
-        early.push(event.session);
-        continue;
-      }
       snapshots.set(event.session.session_id, shares());
       if (event.session.result !== null) {
         value = value.plus(event.session.result);
@@ -228,7 +235,6 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = []) {
       continue;
     }
     const entry = event.entry;
-    if (entry.kind === "contribution" && !firstFundingDate) firstFundingDate = entry.date;
     const amount = d(entry.amount);
     switch (entry.kind) {
       case "contribution": {
@@ -263,6 +269,12 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = []) {
         m.refunded = m.refunded.plus(amount);
         value = value.minus(amount);
         totals.refunded = totals.refunded.plus(amount);
+        if (value.abs().lessThan(0.005)) {
+          // Everything went back. Refunds are whole cents, so a hair of a unit can be left over; without clearing it,
+          // whoever holds it would own 100% of the empty fund and back the trip's next session alone.
+          for (const each of members.values()) each.units = zero;
+          units = zero;
+        }
         break;
       }
       case "pledge": {
@@ -285,15 +297,6 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = []) {
     }
   }
 
-  flushEarly();
-  // Nobody has funded it yet: the trip's results still show in its value.
-  for (const session of early) {
-    snapshots.set(session.session_id, []);
-    if (session.result !== null) {
-      value = value.plus(session.result);
-      totals.results = totals.results.plus(session.result);
-    }
-  }
   const price = unitValue();
   const list: FundMember[] = [...members.entries()].map(([key, m]) => {
     const owes = m.pledged.minus(m.contributed);
@@ -345,7 +348,15 @@ export function summarizeFund(entries: FundEntry[], sessions: FundSession[] = []
  */
 export function sharesAsBacking(shares: FundShare[], spell: (share: FundShare) => string = (share) => share.name): string {
   if (shares.length === 0) return "";
-  const rounded = shares.map((share) => ({ name: spell(share).replace(/[|:]/g, " ").trim(), pct: Math.round(share.pct * 100) / 100 }));
+  // Two owners the sheet spells the same way are one backer; a split can't list a name twice.
+  const byName = new Map<string, { name: string; pct: number }>();
+  for (const share of shares) {
+    const name = spell(share).replace(/[|:@]/g, " ").replace(/\s+/g, " ").trim();
+    const existing = byName.get(name.toLowerCase());
+    if (existing) existing.pct += share.pct;
+    else byName.set(name.toLowerCase(), { name, pct: share.pct });
+  }
+  const rounded = [...byName.values()].map((share) => ({ name: share.name, pct: Math.round(share.pct * 100) / 100 }));
   const diff = Math.round((100 - rounded.reduce((sum, share) => sum + share.pct, 0)) * 100) / 100;
   if (diff !== 0) {
     const biggest = rounded.reduce((a, b) => (b.pct > a.pct ? b : a));

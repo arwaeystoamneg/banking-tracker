@@ -1,10 +1,11 @@
 "use client";
 
+import { useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { Dialog } from "@/components/ui/Dialog";
 import { Button } from "@/components/ui/Button";
 import { db, type QueueTab, type WriteQueueItem } from "@/offline/db";
-import { resolveConflict } from "@/offline/queue";
+import { resolveConflict, retryBlocked } from "@/offline/queue";
 import { formatDateForDisplay } from "@/lib/dates";
 
 const TAB_LABEL: Record<QueueTab, string> = {
@@ -67,6 +68,8 @@ function serverRow(item: WriteQueueItem): Record<string, unknown> {
 }
 
 export function ConflictDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  // Throwing away a refused change deletes the only copy of it, so it takes a second tap.
+  const [confirming, setConfirming] = useState<number | null>(null);
   const conflicts =
     useLiveQuery(async () => {
       if (!db) return [];
@@ -106,16 +109,36 @@ export function ConflictDialog({ open, onClose }: { open: boolean; onClose: () =
                     ) : null}
                   </>
                 ) : (
-                  <p className="text-xs text-muted">This change wasn&apos;t saved: {reason(item)}</p>
+                  <>
+                    <p className="text-xs text-muted">This change wasn&apos;t saved: {reason(item)}</p>
+                    {item.op !== "delete" && fields.length > 0 ? (
+                      <ul className="space-y-0.5 text-xs text-foreground">
+                        {fields.map((field) => (
+                          <li key={field}>
+                            {FIELD_LABEL[field] ?? field.replace(/_/g, " ")}: {show(item.payload[field])}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </>
                 )}
                 <div className="flex gap-2 pt-1">
                   <Button
                     variant="secondary"
                     className="h-9 flex-1 text-xs"
-                    onClick={() => item.id !== undefined && resolveConflict(item.id, "discard-mine")}
+                    onClick={() => {
+                      if (item.id === undefined) return;
+                      if (item.status === "blocked" && confirming !== item.id) setConfirming(item.id);
+                      else void resolveConflict(item.id, "discard-mine");
+                    }}
                   >
-                    {item.status === "conflict" ? "Keep theirs" : "Dismiss"}
+                    {item.status === "conflict" ? "Keep theirs" : confirming === item.id ? "Tap again to delete" : "Discard"}
                   </Button>
+                  {item.status === "blocked" ? (
+                    <Button variant="primary" className="h-9 flex-1 text-xs" onClick={() => item.id !== undefined && retryBlocked(item.id)}>
+                      Try again
+                    </Button>
+                  ) : null}
                   {item.status === "conflict" ? (
                     <Button variant="primary" className="h-9 flex-1 text-xs" onClick={() => item.id !== undefined && resolveConflict(item.id, "keep-mine")}>
                       Use mine

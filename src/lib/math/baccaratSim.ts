@@ -127,17 +127,21 @@ export function simulateOutcomeFrequencies(iterations: number, seed = 12345): Re
   return out;
 }
 
+const PLAYER_WIN = 0.446247;
+const BANKER_WIN = 0.458597;
+const BANKER_THREE_CARD_7 = 0.02246;
+const PLAYER_THREE_CARD_8 = 0.034543;
+
 /**
- * Outcome mix from a 2,000,000-hand 8-deck deal (seed 12345). Player+panda8, banker+dragon7, and
- * tie match CLAUDE.md to ~0.0004; panda8/dragon7 are the 3-card subsets of those wins.
- * Regenerate with simulateOutcomeFrequencies(2_000_000, 12345).
+ * 8-deck outcome mix from CLAUDE.md's constants (Panda 8 is the standard 8-deck figure), so the calculator agrees with
+ * its closed form: +1.235% on Player-line action, +1.011% on Banker-line. Sums to 1.
  */
 export const BACCARAT_OUTCOME_PROBABILITIES: Record<BaccaratOutcome, number> = {
-  player: 0.4116275,
-  panda8: 0.0343535,
-  banker: 0.4364655,
-  dragon7: 0.0224365,
-  tie: 0.095117,
+  player: PLAYER_WIN - PLAYER_THREE_CARD_8,
+  panda8: PLAYER_THREE_CARD_8,
+  banker: BANKER_WIN - BANKER_THREE_CARD_7,
+  dragon7: BANKER_THREE_CARD_7,
+  tie: 0.095156,
 };
 
 type LegResult = "win" | "lose" | "push";

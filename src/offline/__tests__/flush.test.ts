@@ -7,7 +7,7 @@ import type { AuthUser } from "@/lib/auth/types";
 
 const { configureOfflineDatabase } = await import("@/offline/db");
 const dbModule = await import("@/offline/db");
-const { enqueueCreate, enqueueDelete, enqueueUpdate, flushQueue, canAutoMerge } = await import("@/offline/queue");
+const { enqueueCreate, enqueueDelete, enqueueUpdate, flushQueue, canAutoMerge, rebaseSlips, resolveConflict, retryBlocked } = await import("@/offline/queue");
 const { mergeServerRowsWithLocal } = await import("@/offline/cache");
 
 type Row = Record<string, unknown> & { session_id: string; _row_version: number };
@@ -20,6 +20,7 @@ function fakeServer() {
   let offline = false;
   let signedOut = false;
   let loseReplies = false;
+  let refuse: ((method: string, id: string | undefined, init: RequestInit) => { status: number; body: unknown } | null) | null = null;
   /** A create the server answers with a row it already had under another id (a merged duplicate). */
   const mergeInto = new Map<string, string>();
   const bodies: Record<string, unknown>[] = [];
@@ -33,6 +34,8 @@ function fakeServer() {
     if (offline) throw new TypeError("Failed to fetch");
     if (hold) await hold;
     if (signedOut) return json({ error: "unauthorized" }, 401);
+    const refusal = refuse?.(method, id, init);
+    if (refusal) return json(refusal.body, refusal.status);
     const body = init.body ? JSON.parse(String(init.body)) : {};
     bodies.push(body);
     if (loseReplies) {
@@ -72,6 +75,7 @@ function fakeServer() {
     mergeInto,
     setOffline: (value: boolean) => (offline = value),
     setSignedOut: (value: boolean) => (signedOut = value),
+    setRefusal: (rule: typeof refuse) => (refuse = rule),
     loseNextReply: () => (loseReplies = true),
     holdRequests() {
       let release!: () => void;
@@ -288,5 +292,100 @@ describe("helpers", () => {
       (id) => (id === "new" ? "saved" : id === "deleted" ? "deleted" : null),
     );
     expect([...merged.keys()]).toEqual(["new"]);
+  });
+
+  it("a frozen account or a rate limit keeps the write waiting instead of refusing it", async () => {
+    for (const [status, body] of [[403, { error: "frozen" }], [429, {}], [408, {}]] as const) {
+      server.setRefusal(() => ({ status, body }));
+      const id = await enqueueCreate("sessions", { date: "2026-10-20", buy_in: 100, time_in: "19:00" });
+      await flushQueue();
+      expect((await queue()).every((item) => item.status === "error" || item.status === "pending")).toBe(true);
+      server.setRefusal(null);
+      await flushQueue();
+      expect(await queue()).toHaveLength(0);
+      expect(server.rows.has(id)).toBe(true);
+    }
+  });
+
+  it("one row the server keeps failing on doesn't hold up the others", async () => {
+    const bad = await enqueueCreate("sessions", { date: "2026-10-20", buy_in: 1, time_in: "19:00" });
+    const good = await enqueueCreate("sessions", { date: "2026-10-20", buy_in: 2, time_in: "20:00" });
+    server.setRefusal((_method, _id, init) => (String(init.body).includes(bad) ? { status: 500, body: {} } : null));
+    await flushQueue();
+    expect(server.rows.has(good)).toBe(true);
+    expect((await queue()).map((item) => [item.targetId, item.status])).toEqual([[bad, "error"]]);
+  });
+
+  it("a refused write can be tried again, or thrown away with its later edits", async () => {
+    server.setRefusal(() => ({ status: 400, body: { message: "no" } }));
+    const id = await enqueueCreate("sessions", { date: "2026-10-20", buy_in: 1, time_in: "19:00" });
+    await flushQueue();
+    const [blocked] = await queue();
+    expect(blocked.status).toBe("blocked");
+    server.setRefusal(null);
+    await retryBlocked(blocked.id!);
+    await vi.waitFor(async () => expect(await queue()).toHaveLength(0));
+    expect(server.rows.has(id)).toBe(true);
+
+    server.setRefusal(() => ({ status: 400, body: { message: "no" } }));
+    const other = await enqueueCreate("sessions", { date: "2026-10-21", buy_in: 1, time_in: "19:00" });
+    await flushQueue();
+    await enqueueUpdate("sessions", other, { buy_out: 5 }, 0);
+    await resolveConflict((await queue())[0].id!, "discard-mine");
+    expect(await queue()).toHaveLength(0);
+    expect(await database().sessions.get(other)).toBeUndefined();
+  });
+
+  it("a form opened before someone else's edit asks instead of overwriting it, and leaves other fields alone", async () => {
+    const opened = session("s1");
+    const now = session("s1", { buy_in: 300, notes: "theirs", _row_version: 2 });
+    server.rows.set("s1", now);
+    await database().sessions.put(now as never);
+    await enqueueUpdate("sessions", "s1", { buy_in: 100, time_in: "18:00" }, 1, opened);
+    await flushQueue();
+    expect(server.rows.get("s1")).toMatchObject({ buy_in: 300, time_in: "18:00", notes: "theirs" });
+
+    await enqueueUpdate("sessions", "s1", { buy_in: 250 }, 1, opened);
+    expect((await queue())[0]).toMatchObject({ payload: { buy_in: 250 }, baseValues: { buy_in: 100 } });
+  });
+
+  it("an edit still waiting stays on screen when an earlier one lands", async () => {
+    server.rows.set("s1", session("s1"));
+    await database().sessions.put(session("s1") as never);
+    const release = server.holdRequests();
+    await enqueueUpdate("sessions", "s1", { buy_in: 200 }, 1);
+    const flushing = flushQueue();
+    await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+    await enqueueUpdate("sessions", "s1", { notes: "later" }, 1);
+    server.setRefusal((_method, _id, init) => (String(init.body).includes("later") ? { status: 500, body: {} } : null));
+    release();
+    await flushing;
+    expect(await database().sessions.get("s1")).toMatchObject({ buy_in: 200, notes: "later" });
+  });
+
+  it("a reimbursement filed against a session that gets merged follows it", async () => {
+    server.rows.set("real", session("real"));
+    const id = await enqueueCreate("sessions", { date: "2026-10-20", buy_in: 100, time_in: "19:00" });
+    server.mergeInto.set(id, "real");
+    await enqueueCreate("reimbursements", { date: "2026-10-20", payee: "Damon", amount: 5, session_id: id });
+    await flushQueue();
+    expect(server.bodies.find((body) => body.payee === "Damon")).toMatchObject({ session_id: "real" });
+  });
+
+  it("says whose data it is, so the server can refuse a page left open by another account", async () => {
+    await enqueueCreate("sessions", { date: "2026-10-20", buy_in: 100, time_in: "19:00" });
+    await flushQueue();
+    const headers = server.fetchMock.mock.calls[0][1]!.headers as Record<string, string>;
+    expect(headers["x-tracker-user"]).toMatch(/^flush-test-/);
+  });
+
+  it("two backers paying their own slips at once both count", () => {
+    const rebased = rebaseSlips(
+      { payload: { backer_paid: "Ray@2026-12-01T00:00:00.000Z" }, baseValues: { backer_paid: "" } },
+      { backer_paid: "Damon@2026-12-01T00:00:01.000Z" },
+    )!;
+    expect(rebased.payload.backer_paid).toContain("Ray@");
+    expect(rebased.payload.backer_paid).toContain("Damon@");
+    expect(rebased.baseValues!.backer_paid).toBe("Damon@2026-12-01T00:00:01.000Z");
   });
 });

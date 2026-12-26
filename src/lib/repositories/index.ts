@@ -18,7 +18,13 @@ export function getActiveBackend(): "mock" | "sheets" {
 function selectedBackend(): "mock" | "sheets" {
   const explicit = process.env.DATA_BACKEND;
   if (explicit === "mock" || explicit === "sheets") return explicit;
-  return hasSheetsCredentials() ? "sheets" : "mock";
+  if (hasSheetsCredentials()) return "sheets";
+  // The mock keeps saves in this server's memory only. A live deploy that lost its Google settings must fail, so
+  // phones keep their sessions queued, rather than accept them and forget them.
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("Google Sheets isn't configured (or set DATA_BACKEND=mock to run on sample data)");
+  }
+  return "mock";
 }
 
 /**

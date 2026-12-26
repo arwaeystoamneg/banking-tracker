@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createSheetsRepository } from "@/lib/repositories/sheets/sheetsRepository";
 import { invalidateSheetCache } from "@/lib/repositories/sheets/loader";
 import { SESSIONS_TAB } from "@/lib/repositories/sheets/tabs";
-import { ConflictError } from "@/lib/repositories/types";
+import { ConflictError, DuplicateRowError } from "@/lib/repositories/types";
 import { sessionSchema, type Session } from "@/lib/validation/schemas";
 
 /**
@@ -190,5 +190,24 @@ describe("sheets repository against a narrow, pre-payroll Sessions tab", () => {
     await repo.update("s1", { buy_in: 6 }, 4);
     expect((await repo.get("s1"))?.buy_in).toBe(6);
     expect(sheets.calls["values.batchGet"]).toBe(2);
+  });
+
+  it("refuses to guess between two different rows with the same id, and updates both of two identical ones", async () => {
+    const rows = sheets.tabs.get("Sessions")!.rows;
+    rows.push(sessionRow("s1", 3));
+    await repo.update("s1", { buy_in: 250 }, 3);
+    const buyIn = OLD_HEADERS.indexOf("buy_in");
+    expect([rows[1][buyIn], rows[2][buyIn]]).toEqual(["250", "250"]);
+    rows[2][buyIn] = "9";
+    invalidateSheetCache(SHEET);
+    await expect(repo.update("s1", { notes: "x" }, 4)).rejects.toBeInstanceOf(DuplicateRowError);
+  });
+
+  it("reads dates and money typed by hand", async () => {
+    const row = sheets.tabs.get("Sessions")!.rows[1];
+    row[OLD_HEADERS.indexOf("date")] = "12/5/2026";
+    row[OLD_HEADERS.indexOf("buy_in")] = "$1,500.00";
+    invalidateSheetCache(SHEET);
+    expect((await repo.list())[0]).toMatchObject({ date: "2026-12-05", buy_in: 1500 });
   });
 });

@@ -289,18 +289,27 @@ export function dealThreeCardRound(rand: () => number, table: ThreeCardTable, de
   return { seats };
 }
 
+const LEGS = ["antePlay", "pairPlus", "sixCard"] as const;
+export type ThreeCardLegs = Record<(typeof LEGS)[number], number>;
+
 /**
  * Bank's P&L for one round, paying winners from the stack in settlement order — every seat's Ante/Play first,
  * then Pair Plus, then the 6 Card Bonus, seat by seat — before collecting losers, so a short bank can't pay
- * the late bets in full (same gross settlement as the baccarat sim). Returns the bank's change.
+ * the late bets in full (same gross settlement as the baccarat sim). Returns the bank's change. `unpaid`, when
+ * given, collects what each bet's winners were owed but didn't get.
  */
-export function settleThreeCardRound(round: ThreeCardRound, bank: number): number {
+export function settleThreeCardRound(round: ThreeCardRound, bank: number, unpaid?: ThreeCardLegs): number {
   let stack = Math.max(0, bank);
-  for (const leg of ["antePlay", "pairPlus", "sixCard"] as const) {
-    for (const seat of round.seats) if (seat[leg] > 0) stack -= Math.min(seat[leg], stack);
+  for (const leg of LEGS) {
+    for (const seat of round.seats) {
+      if (seat[leg] <= 0) continue;
+      const paid = Math.min(seat[leg], stack);
+      stack -= paid;
+      if (unpaid) unpaid[leg] += seat[leg] - paid;
+    }
   }
   for (const seat of round.seats) {
-    for (const leg of ["antePlay", "pairPlus", "sixCard"] as const) if (seat[leg] < 0) stack += -seat[leg];
+    for (const leg of LEGS) if (seat[leg] < 0) stack += -seat[leg];
   }
   return stack - Math.max(0, bank);
 }
@@ -309,20 +318,28 @@ export function settleThreeCardRound(round: ThreeCardRound, bank: number): numbe
  * Mean and variance of the bank's result per round for this table, each round settled from a fresh `bank`
  * (so payouts are capped by what the bank holds, as at the table). Deterministic for a seed. The calculator
  * takes the table's SD from here: seats share the dealer hand and their side bets ride on the same cards,
- * which no per-bet formula captures.
+ * which no per-bet formula captures. `unpaid` is the average per round each bet's winners go short: added to a bet's
+ * exact fully-banked EV it gives the EV with this bank, with far less noise than `mean`.
  */
-export function threeCardTableMoments(bank: number, table: ThreeCardTable, rounds = 100_000, seed = 0x51ed27): { mean: number; variance: number } {
+export function threeCardTableMoments(
+  bank: number,
+  table: ThreeCardTable,
+  rounds = 100_000,
+  seed = 0x51ed27,
+): { mean: number; variance: number; unpaid: ThreeCardLegs } {
   const rand = mulberry32(seed);
   const deck = Array.from({ length: 52 }, (_, i) => i);
+  const unpaid: ThreeCardLegs = { antePlay: 0, pairPlus: 0, sixCard: 0 };
   let sum = 0;
   let sumSq = 0;
   for (let i = 0; i < rounds; i += 1) {
-    const pnl = settleThreeCardRound(dealThreeCardRound(rand, table, deck), bank);
+    const pnl = settleThreeCardRound(dealThreeCardRound(rand, table, deck), bank, unpaid);
     sum += pnl;
     sumSq += pnl * pnl;
   }
+  for (const leg of LEGS) unpaid[leg] /= rounds;
   const mean = sum / rounds;
-  return { mean, variance: Math.max(0, sumSq / rounds - mean * mean) };
+  return { mean, variance: Math.max(0, sumSq / rounds - mean * mean), unpaid };
 }
 
 export interface ThreeCardSimResult {

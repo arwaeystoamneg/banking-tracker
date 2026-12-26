@@ -30,7 +30,12 @@ export function AuthProvider({ user, team, children }: { user: AuthUser; team: T
     <AuthContext.Provider value={user}>
       <TeamContext.Provider value={team}>
       {error ? (
-        <p className="p-4 text-sm text-red-400">Could not open this account&apos;s offline data: {error}</p>
+        <div className="space-y-3 p-4 text-sm text-red-400">
+          <p>Could not open this account&apos;s offline data: {error}</p>
+          <button type="button" onClick={() => window.location.reload()} className="h-11 rounded-xl border border-border px-4 text-foreground">
+            Try again
+          </button>
+        </div>
       ) : ready ? (
         children
       ) : (

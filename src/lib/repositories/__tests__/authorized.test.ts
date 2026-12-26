@@ -359,7 +359,9 @@ describe("reimbursements", () => {
       expect(full).toMatchObject({ status: "paid", paid_by: "Ray Tang" });
       expect(full.paid_at).not.toBe("");
       const reopened = await asShiva.reimbursements.update("rb1", { backer_paid: "Ray@2026-12-22T11:00:00.000Z" }, 3);
-      expect(reopened).toMatchObject({ status: "owed", paid_at: "", paid_by: "", backer_paid: "Ray@2026-12-22T11:00:00.000Z" });
+      expect(reopened).toMatchObject({ status: "owed", paid_at: "", paid_by: "" });
+      // Ray's share keeps the time the server recorded for it.
+      expect(reopened.backer_paid).toBe(full.backer_paid.split("|").find((piece) => piece.startsWith("Ray@")));
     });
 
     it("marking the whole thing paid pays every share, and undoing it clears them", async () => {

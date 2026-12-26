@@ -124,9 +124,14 @@ export function simulateSessions(input: SimInput): SimResult {
 
       bankroll += roundResult;
       if (bankroll > peak) peak = bankroll;
-      const drawdown = peak - bankroll;
+      const drawdown = peak - Math.max(0, bankroll);
       if (drawdown > maxDrawdown) maxDrawdown = drawdown;
-      if (bankroll <= 0) ruined = true;
+      if (bankroll <= 0) {
+        // Out of chips: the session is over, and it can't have lost more than the bank.
+        bankroll = 0;
+        ruined = true;
+        break;
+      }
     }
 
     sessionPnls.push(bankroll - input.bank);

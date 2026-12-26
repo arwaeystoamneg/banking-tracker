@@ -62,10 +62,11 @@ export function tStatistic(actualResult: Decimal.Value, sdPerRound: Decimal.Valu
 
 export const SIGNIFICANCE_T_THRESHOLD = d(2);
 
-/** Two-sided 95% Student-t multiplier (Cornish–Fisher; within 0.3% of the table from 3 degrees of freedom up). */
+/** Two-sided 95% Student-t multiplier (Cornish–Fisher; within 0.3% of the table from 4 degrees of freedom up; exact below). */
 export function t95(df: number): number {
   if (df <= 1) return 12.706;
   if (df === 2) return 4.303;
+  if (df === 3) return 3.182;
   const z = 1.959964;
   return z + (z ** 3 + z) / (4 * df) + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96 * df ** 2) + (3 * z ** 7 + 19 * z ** 5 + 17 * z ** 3 - 15 * z) / (384 * df ** 3);
 }

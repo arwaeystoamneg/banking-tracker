@@ -1,7 +1,8 @@
 "use client";
 
 import { parseMoneyInput } from "@/lib/decimal";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { mergedId } from "@/offline/queue";
 import { useRouter } from "next/navigation";
 import { useSessions } from "@/hooks/useSessions";
 import { Input } from "@/components/ui/Input";
@@ -42,7 +43,8 @@ export function SessionForm({ session }: { session?: Session }) {
     return isAccount ? [{ id: user.userId, name: user.name }, ...others] : others;
   }, [team, user.userId, user.name, isAccount]);
 
-  const [playerChoice, setPlayerChoice] = useState(() => initialPlayerChoice(session, people, isAccount, user.userId));
+  const [firstChoice] = useState(() => initialPlayerChoice(session, people, isAccount, user.userId));
+  const [playerChoice, setPlayerChoice] = useState(firstChoice);
   const [otherName, setOtherName] = useState(() =>
     session ? (initialPlayerChoice(session, people, isAccount, user.userId) === OTHER ? sessionPlayerName(session) : "") : rememberedOtherName(),
   );
@@ -98,12 +100,13 @@ export function SessionForm({ session }: { session?: Session }) {
         buy_in: buyInAmount,
         time_in: time,
         logged_by: isAccount ? (session?.logged_by ?? user.name) : loggedBy.trim(),
-        ...(playerLocked ? {} : player),
+        // Left alone when it wasn't touched: an older row may spell the name differently from the team list.
+        ...(playerLocked || (session && playerChoice === firstChoice && (playerChoice !== OTHER || player.player === sessionPlayerName(session))) ? {} : player),
         ...(closed ? { buy_out: buyOutAmount, time_out: timeOut, low_stack: optionalStack(lowStack), high_stack: optionalStack(highStack) } : {}),
       };
 
       if (session) {
-        await update(session.session_id, fields, session._row_version);
+        await update(session.session_id, fields, session._row_version, session);
         if (await serverReachable()) router.replace(`/sessions/${session.session_id}`);
         else {
           setSavedOffline(session.session_id);
@@ -144,6 +147,15 @@ export function SessionForm({ session }: { session?: Session }) {
       setSubmitting(false);
     }
   }
+
+  // Synced since, and merged into a session already on the server: keep showing that one so it can still be ended.
+  const savedMissing = savedOffline !== null && !sessions.some((s) => s.session_id === savedOffline);
+  useEffect(() => {
+    if (!savedMissing || !savedOffline) return;
+    void mergedId("sessions", savedOffline).then((id) => {
+      if (id) setSavedOffline(id);
+    });
+  }, [savedMissing, savedOffline]);
 
   if (savedOffline) {
     const saved = sessions.find((s) => s.session_id === savedOffline);

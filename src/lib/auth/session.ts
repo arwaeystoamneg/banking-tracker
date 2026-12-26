@@ -1,11 +1,12 @@
 import "server-only";
 
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { AUTH_COOKIE_NAME, verifyAuthToken } from "@/lib/auth/passphrase";
 import { isConfiguredAccountRole, type AuthUser } from "@/lib/auth/types";
 import { currentRegisteredUser, isCurrentAccountSession } from "@/lib/auth/accounts";
 import { withAdminStatus } from "@/lib/auth/admins";
 import { withRank } from "@/lib/auth/ranks";
+import { PRINCIPAL_HEADER } from "@/offline/principal";
 
 export class AuthenticationError extends Error {
   constructor() {
@@ -18,6 +19,14 @@ export class AuthorizationError extends Error {
   constructor(message = "You do not have permission to perform this action") {
     super(message);
     this.name = "AuthorizationError";
+  }
+}
+
+/** Signed in, but Ray froze the account. Its own error so phones keep unsent writes instead of treating them as refused. */
+export class FrozenError extends AuthorizationError {
+  constructor() {
+    super("This account is frozen");
+    this.name = "FrozenError";
   }
 }
 
@@ -56,7 +65,10 @@ async function withRankAndAdmin(user: AuthUser): Promise<AuthUser> {
 export async function requireCurrentUser(): Promise<AuthUser> {
   const user = await getCurrentUser();
   if (!user) throw new AuthenticationError();
+  // The page was opened by another account than the one now signed in. Requests that don't say are taken as they are.
+  const claimed = (await headers()).get(PRINCIPAL_HEADER);
+  if (claimed && claimed !== encodeURIComponent(user.userId)) throw new AuthenticationError();
   // Frozen: signed in, but every data and admin API refuses them. Their rows are untouched.
-  if (user.frozen) throw new AuthorizationError("This account is frozen");
+  if (user.frozen) throw new FrozenError();
   return user;
 }

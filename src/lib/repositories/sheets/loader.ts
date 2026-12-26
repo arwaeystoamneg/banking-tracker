@@ -2,7 +2,7 @@ import "server-only";
 import { getSheetId, getSheetsClient } from "@/lib/repositories/sheets/client";
 import { ALL_TABS } from "@/lib/repositories/sheets/tabs";
 import { fullTabRange } from "@/lib/repositories/sheets/rowMapper";
-import { isSheetAlreadyExistsError } from "@/lib/repositories/sheets/googleErrors";
+import { isMissingSheetRangeError, isSheetAlreadyExistsError } from "@/lib/repositories/sheets/googleErrors";
 import { createTtlCache } from "@/lib/repositories/sheets/ttlCache";
 
 /** How long one batched read of every tab is reused before going back to Google. */
@@ -55,7 +55,23 @@ export function invalidateSheetCache(spreadsheetId = getSheetId()): void {
   freshCache.invalidate(spreadsheetId);
 }
 
+/** Forgets which worksheets exist, after Google says one we knew about is gone (renamed or deleted by hand). */
+export function forgetWorksheets(spreadsheetId = getSheetId()): void {
+  gridIdsCache.invalidate(spreadsheetId);
+}
+
+/** One renamed or deleted tab makes Google refuse the whole batch, so re-check which tabs exist and try once more. */
 async function loadAllTabs(spreadsheetId: string): Promise<Record<string, string[][]>> {
+  try {
+    return await loadPresentTabs(spreadsheetId);
+  } catch (err) {
+    if (!isMissingSheetRangeError(err)) throw err;
+    forgetWorksheets(spreadsheetId);
+    return loadPresentTabs(spreadsheetId);
+  }
+}
+
+async function loadPresentTabs(spreadsheetId: string): Promise<Record<string, string[][]>> {
   const sheets = getSheetsClient();
   const present = await getSheetGridIds(spreadsheetId);
   const tabs = ALL_TABS.filter((tab) => present[tab.tabName] !== undefined);

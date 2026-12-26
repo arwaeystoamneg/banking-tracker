@@ -23,7 +23,7 @@ export function parseBacking(text: string | undefined | null): BackingShare[] {
   for (const piece of text.split("|")) {
     const at = piece.lastIndexOf(":");
     if (at <= 0) continue;
-    const name = piece.slice(0, at).trim().replace(/\s+/g, " ");
+    const name = piece.slice(0, at).replace(/@/g, " ").trim().replace(/\s+/g, " ");
     const pct = Number(piece.slice(at + 1).replace("%", "").trim());
     if (name && Number.isFinite(pct) && pct > 0) shares.push({ name, pct });
   }
@@ -31,7 +31,8 @@ export function parseBacking(text: string | undefined | null): BackingShare[] {
 }
 
 export function formatBacking(shares: BackingShare[]): string {
-  return shares.map((share) => `${share.name.trim().replace(/[|:]/g, " ")}:${round2(share.pct)}`).join("|");
+  // "@" too: it separates name and date in `backer_paid`, so a name with one could never be matched as paid.
+  return shares.map((share) => `${share.name.trim().replace(/[|:@]/g, " ").replace(/\s+/g, " ")}:${round2(share.pct)}`).join("|");
 }
 
 function round2(value: number): number {
@@ -51,7 +52,8 @@ export function backingProblem(shares: BackingShare[]): string | null {
     names.add(key);
     total += share.pct;
   }
-  if (Math.abs(total - 100) > 0.01) return `Shares add up to ${round2(total)}%, not 100%`;
+  // Compared in hundredths: 33.33 × 3 is 99.99, which float sums put a hair past the allowed 0.01.
+  if (Math.abs(Math.round(total * 100) - 100_00) > 1) return `Shares add up to ${round2(total)}%, not 100%`;
   return null;
 }
 
@@ -125,6 +127,18 @@ export function formatBackerPaid(paid: Map<string, { name: string; at: string }>
   return [...paid.values()].map((entry) => `${entry.name.replace(/[|@]/g, " ")}@${entry.at}`).join("|");
 }
 
+/**
+ * Who has paid their slip of a session. One paid as a whole before slips existed (or while unassigned) has no slip
+ * record; it counts as paid by everyone in its split, so undoing one slip never un-pays the others.
+ */
+export function sessionPaidMap(session: { backing: string; backer_paid?: string; payroll_paid_at: string }): Map<string, { name: string; at: string }> {
+  const paid = parseBackerPaid(session.backer_paid);
+  if (paid.size === 0 && session.payroll_paid_at) {
+    for (const share of parseBacking(session.backing)) paid.set(share.name.toLowerCase(), { name: share.name, at: session.payroll_paid_at });
+  }
+  return paid;
+}
+
 export interface PaySlip {
   /** The backer, or UNASSIGNED when the session has no split. */
   name: string;
@@ -142,12 +156,11 @@ export function paySlips(
   pay: Decimal.Value,
 ): PaySlip[] {
   const pieces = splitAmount(pay, session.backing);
-  const paid = parseBackerPaid(session.backer_paid);
-  const legacyPaid = session.payroll_paid_at && paid.size === 0;
+  const paid = sessionPaidMap(session);
   return [...pieces.entries()].map(([name, amount]) => ({
     name,
     amount,
-    paidAt: name === UNASSIGNED || legacyPaid ? session.payroll_paid_at : (paid.get(name.toLowerCase())?.at ?? ""),
+    paidAt: name === UNASSIGNED ? session.payroll_paid_at : (paid.get(name.toLowerCase())?.at ?? ""),
   }));
 }
 

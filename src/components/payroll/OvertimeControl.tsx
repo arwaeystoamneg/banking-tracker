@@ -31,7 +31,7 @@ export function OvertimeControl({ session, compact = false }: { session: Session
   const [error, setError] = useState("");
   const approver = canMarkPayrollPaid(user);
   const status = session.overtime_status;
-  const locked = Boolean(session.payroll_paid_at) || session.time_out === "";
+  const locked = Boolean(session.payroll_paid_at || session.backer_paid?.trim()) || session.time_out === "";
 
   async function set(next: OvertimeStatus) {
     setSaving(true);

@@ -7,6 +7,8 @@ interface EditableFieldProps {
   value: string;
   multiline?: boolean;
   readOnly?: boolean;
+  /** Can't be saved blank; clearing it leaves the old value. */
+  required?: boolean;
   onSave: (newValue: string) => void | Promise<void>;
 }
 
@@ -15,13 +17,15 @@ interface EditableFieldProps {
  * queue (see useRepoMutations/useGames), so this component doesn't need to handle a conflict response
  * itself — conflicts surface globally via SyncStatusBar/ConflictDialog once the queue tries to flush.
  */
-export function EditableField({ label, value, multiline, readOnly = false, onSave }: EditableFieldProps) {
+export function EditableField({ label, value, multiline, readOnly = false, required = false, onSave }: EditableFieldProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
+  // What it said when editing began. Comparing with the live value would write old text over an edit that arrived since.
+  const [started, setStarted] = useState(value);
 
   async function commit() {
     setEditing(false);
-    if (draft !== value) {
+    if (draft !== started && (draft.trim() || !required)) {
       await onSave(draft);
     }
   }
@@ -56,6 +60,7 @@ export function EditableField({ label, value, multiline, readOnly = false, onSav
           disabled={readOnly}
           onClick={() => {
             setDraft(value);
+            setStarted(value);
             setEditing(true);
           }}
           className="min-h-11 w-full rounded-xl border border-transparent px-3 py-2 text-left text-base text-foreground enabled:active:border-border enabled:active:bg-surface"

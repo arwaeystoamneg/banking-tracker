@@ -1,9 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { apiError } from "@/lib/api/respond";
-import { AuthorizationError, requireCurrentUser } from "@/lib/auth/session";
-import { canApproveAccounts } from "@/lib/auth/permissions";
-import { decideRegisteredAccount, toAccountRequest } from "@/lib/auth/registered";
+import { AuthorizationError, InputError, requireCurrentUser } from "@/lib/auth/session";
+import { canApproveAccounts, canManageAdmins } from "@/lib/auth/permissions";
+import { reservedIdentities } from "@/lib/auth/accounts";
+import { decideRegisteredAccount, findRegisteredAccount, RegistrationError, toAccountRequest } from "@/lib/auth/registered";
 import { NotFoundError } from "@/lib/repositories/types";
 
 export const dynamic = "force-dynamic";
@@ -22,16 +23,22 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (!canApproveAccounts(user)) throw new AuthorizationError("Only Ray or admin can approve accounts");
     const { id } = await params;
     const { decision } = decisionSchema.parse(await request.json());
+    // Once someone is in, their role and access are Ray's to change (the Ranks menu), not every admin's.
+    if ((await findRegisteredAccount(id, true))?.status === "approved" && !canManageAdmins(user)) {
+      throw new AuthorizationError("This account is already approved; only Ray can change it");
+    }
     const updated = await decideRegisteredAccount(
       id,
       decision === "decline"
         ? { status: "declined" }
         : { status: "approved", role: decision === "approve_employee" ? "employee" : "individual" },
       user.name,
+      reservedIdentities(),
     );
     if (!updated) throw new NotFoundError("Accounts", id);
     return NextResponse.json(toAccountRequest(updated));
   } catch (err) {
+    if (err instanceof RegistrationError) return apiError(new InputError("Someone else already has that name"));
     return apiError(err);
   }
 }

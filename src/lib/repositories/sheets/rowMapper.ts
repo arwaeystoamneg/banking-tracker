@@ -33,17 +33,42 @@ export function sheetRowsToObjectsWithPositions(config: TabConfig, values: strin
     });
 }
 
-/** A number as typed or shown in the sheet: "$15,000", "15,000" and " 15000 " are all 15000. */
+/**
+ * A number as typed or shown in the sheet: "$15,000", "15,000", " 15000 " and "15k" are all 15000, "($500)" is
+ * -500 (accounting format) and "85%" is 0.85. NaN when it isn't a number.
+ */
 function sheetNumber(raw: string): number {
-  return Number(String(raw).replace(/[$,\s]/g, ""));
+  let text = String(raw).replace(/[$,\s]/g, "");
+  let scale = 1;
+  const negative = /^\((.+)\)$/.exec(text);
+  if (negative) {
+    text = negative[1];
+    scale = -1;
+  }
+  const suffix = /^(.*\d\.?)([%k])$/i.exec(text);
+  if (!suffix) return text === "" ? NaN : scale * Number(text);
+  const value = Number(suffix[1]);
+  return scale * (suffix[2] === "%" ? Number((value / 100).toPrecision(12)) : value * 1000);
 }
 
+/** Tabs that decide who can get in. A half-typed row here must not take effect, so a blank version stays invalid. */
+const ACCESS_TABS = new Set(["Admins", "Accounts"]);
+
 function coerceCell(header: string, raw: string, config: TabConfig): unknown {
+  if (header === config.idField) return raw.trim();
+  if (header === "_row_version") {
+    // Blank on a row someone added straight into the sheet; without a version it would never show in the app.
+    const version = sheetNumber(raw);
+    if (Number.isInteger(version) && version > 0) return version;
+    return ACCESS_TABS.has(config.tabName) ? 0 : 1;
+  }
   if (config.booleanFields.includes(header)) {
     return raw.trim().toUpperCase() === "TRUE";
   }
   if (config.nullableNumberFields.includes(header)) {
-    return raw.trim() === "" ? null : sheetNumber(raw);
+    // An optional number nobody can read ("n/a") counts as blank, rather than hiding the whole row.
+    const value = sheetNumber(raw);
+    return Number.isFinite(value) ? value : null;
   }
   if (config.numberFields.includes(header)) {
     return raw.trim() === "" ? 0 : sheetNumber(raw);

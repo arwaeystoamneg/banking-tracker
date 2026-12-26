@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 import { useGames } from "@/hooks/useGames";
 import { useSidebets } from "@/hooks/useSidebets";
 import { usePaytables } from "@/hooks/usePaytables";
@@ -43,7 +43,6 @@ import {
   PAIR_PLUS_PAYOUTS_CA,
   SIX_CARD_PAYOUTS_TCP6B4,
   matchThreeCardSidebet,
-  pairPlusCap,
   pairPlusPayoutsFromRows,
   realizedPairPlusEdge,
   realizedSixCardEdge,
@@ -73,7 +72,7 @@ import {
   uthTripsTop,
   type TripsHand,
 } from "@/lib/math/uthTrips";
-import { formatMoney, type Decimal } from "@/lib/decimal";
+import { formatMoney, parseMoneyInput, type Decimal } from "@/lib/decimal";
 import { Chip } from "@/components/ui/Chip";
 import {
   ANTE_BONUS,
@@ -88,11 +87,17 @@ import {
 } from "@/lib/math/threeCardSim";
 import { calculatorOptions, detectGameFamily, isHighValueSidebet } from "@/lib/gameFamily";
 
-const SIM_SESSIONS = 4000;
+/** Simulations run on the page itself, so their size is capped: a mistyped round count would freeze the app. */
+const MAX_ROUNDS = 1000;
+const MAX_SIM_ROUNDS = 1_000_000;
 
+/** A typed number; "$8,000" and "8k" work too. Blank or unreadable is the fallback. */
 function num(s: string, fallback = 0): number {
-  const n = Number(s.replace(/,/g, ""));
-  return Number.isFinite(n) ? n : fallback;
+  if (!s.trim()) return fallback;
+  const n = Number(s.replace(/[$,\s]/g, ""));
+  if (Number.isFinite(n)) return n;
+  const money = parseMoneyInput(s);
+  return Number.isFinite(money) ? money : fallback;
 }
 
 const BACCARAT_BET_LABEL: Record<keyof BaccaratBets, string> = {
@@ -120,7 +125,9 @@ const FIRST_PLAYER: PlayerBets = { main: "100", play: "", style: "optimal", bacP
 const MAX_PLAYERS = 7;
 
 /** The dealt-card table moments, recomputed only when the table (as a JSON key) or bank changes. */
-function useThreeCardTableMoments(key: string): { mean: number; variance: number } | null {
+function useThreeCardTableMoments(latest: string): ReturnType<typeof threeCardTableMoments> | null {
+  // Dealing 100,000 rounds takes a moment; let typing go first.
+  const key = useDeferredValue(latest);
   return useMemo(() => {
     if (!key) return null;
     const { bank, table } = JSON.parse(key) as { bank: number; table: ThreeCardTable };
@@ -231,7 +238,7 @@ export default function EvCalculatorPage() {
   type Seat = (typeof seats)[number];
   const sumSeats = (f: (seat: Seat) => number) => seats.reduce((total, seat) => total + f(seat), 0);
   const totalMain = sumSeats((seat) => seat.main);
-  const mainSigmaValue = Math.max(0, num(mainSigma));
+  const mainSigmaValue = Math.max(0, num(mainSigma, 1));
   const sideSigmaValue = Math.max(0, num(sideSigma, 5));
   // Baccarat players all bet on the same coup, so the table is exactly the sum of their bets.
   const baccaratPlayerAmount = players.reduce((total, player) => total + amount(player.bacPlayer), 0);
@@ -419,6 +426,11 @@ export default function EvCalculatorPage() {
   const baccaratUnderbanked =
     baccaratCoverageRows.some((row) => row.hitMultiple + 0.01 < row.payout) ||
     hpcFrogRows.some((row) => row.action > 0 && row.hitMultiple + 0.01 < row.payout);
+  /** 9/7 and 9/1 sit on the main panel at Hollywood Park; anywhere else they're ordinary side bets. */
+  const listedSidebets = gameSidebets.filter((sb) => {
+    const frog = isBaccaratHpc ? matchHpcFrogSidebet(sb.name) : null;
+    return frog !== "nineSeven" && frog !== "nineOne";
+  });
 
   const tripsSidebet = gameSidebets.find((sb) => sb !== bbjSidebet && /trips/i.test(sb.name));
   const tripsOf = (seat: Seat) => (tripsSidebet ? seat.side(tripsSidebet.sidebet_id) : 0);
@@ -469,25 +481,27 @@ export default function EvCalculatorPage() {
     ? (sixCardPayoutsFromRows(paytableRowsOf(sixCardSidebet.sidebet_id)) ?? SIX_CARD_PAYOUTS_TCP6B4)
     : SIX_CARD_PAYOUTS_TCP6B4;
   const anteAction = isThreeCard ? totalMain : 0;
-  const anteBooked = isThreeCard ? Math.min(anteAction, bankAmount / tcpExposure) : 0;
-  const remainingAfterAnte = Math.max(0, bankAmount - anteBooked * tcpExposure);
-  // Each side bet can pay up to what's left after the Antes' worst case, capped per player by their own bet.
-  // A big Pair Plus hit and a big 6 Card hit on the same hand are rare; the dealt-card table settles that exactly.
-  const pairPlusBySeat = perSeat(
-    pairPlusSidebet?.sidebet_id,
-    (_, size) => realizedPairPlusEdge(pairPlusPayouts, pairPlusCap(remainingAfterAnte, size)),
-    () => 0,
-  );
-  const sixCardBySeat = perSeat(
-    sixCardSidebet?.sidebet_id,
-    (_, size) => realizedSixCardEdge(sixCardPayouts, pairPlusCap(remainingAfterAnte, size)),
-    () => 0,
-  );
-  const pairPlusSize = pairPlusBySeat.largestSize;
-  const sixCardSize = sixCardBySeat.largestSize;
+
+  // Every player's real hand against one dealer hand, 100,000 dealt rounds settled from the bank in order. Seats share
+  // the dealer and side bets ride on the same cards, so what a short bank fails to pay each bet comes from here too.
+  const tcpTable: ThreeCardTable = {
+    rules: tcpRules,
+    bonus: tcpBonus,
+    seats: seats.map((seat) => ({
+      ante: seat.main,
+      pairPlus: pairPlusSidebet ? seat.side(pairPlusSidebet.sidebet_id) : 0,
+      sixCard: sixCardSidebet ? seat.side(sixCardSidebet.sidebet_id) : 0,
+      style: seat.style,
+    })),
+    pairPlusPayouts,
+    sixCardPayouts,
+  };
+  const tcpTableMoments = useThreeCardTableMoments(isThreeCard ? JSON.stringify({ bank: bankAmount, table: tcpTable }) : "");
+  const tcpUnpaid = tcpTableMoments?.unpaid ?? { antePlay: 0, pairPlus: 0, sixCard: 0 };
+  const pairPlusBySeat = perSeat(pairPlusSidebet?.sidebet_id, () => 0, () => 0);
+  const sixCardBySeat = perSeat(sixCardSidebet?.sidebet_id, () => 0, () => 0);
   const pairPlusAction = pairPlusBySeat.total;
   const sixCardAction = sixCardBySeat.total;
-  const pairPlusHitCap = pairPlusSize > 0 ? pairPlusCap(remainingAfterAnte, pairPlusSize) : Infinity;
   const pairPlusTop = Math.max(
     pairPlusPayouts.miniRoyal,
     pairPlusPayouts.straightFlush,
@@ -496,12 +510,10 @@ export default function EvCalculatorPage() {
     pairPlusPayouts.flush,
     pairPlusPayouts.pair,
   );
-  // (Reserving Pair Plus's worst case before the 6 Card Bonus once left it nothing to pay with: a ~92% "edge".)
-  const sixCardHitCap = sixCardSize > 0 ? pairPlusCap(remainingAfterAnte, sixCardSize) : Infinity;
-  const pairPlusEdge = pairPlusAction > 0 ? pairPlusBySeat.edge : null;
   const pairPlusBaseEdge = realizedPairPlusEdge(pairPlusPayouts);
-  const sixCardEdge = sixCardAction > 0 ? sixCardBySeat.edge : null;
+  const pairPlusEdge = pairPlusAction > 0 ? pairPlusBaseEdge + tcpUnpaid.pairPlus / pairPlusAction : null;
   const sixCardBaseEdge = realizedSixCardEdge(sixCardPayouts);
+  const sixCardEdge = sixCardAction > 0 ? sixCardBaseEdge + tcpUnpaid.sixCard / sixCardAction : null;
   const sixCardTop = Math.max(
     sixCardPayouts.royal,
     sixCardPayouts.straightFlush,
@@ -583,6 +595,8 @@ export default function EvCalculatorPage() {
             exposureMult: 1,
             sigma: badBeatSigmaAfterTrips(bankAmount, tripsSize, bbjSize, bbjPayouts, tripsPayouts),
             seats: bbjBySeat.seats,
+            // Paid from the whole tray after Trips; its edge already includes what can't be paid.
+            settled: { short: bbjEdge > bbjBaseEdge + 1e-9 },
           },
         ]
       : []),
@@ -596,6 +610,7 @@ export default function EvCalculatorPage() {
             exposureMult: 1,
             // Its swing is part of the dealt-card table SD on the Ante layer.
             sigma: 0,
+            settled: { short: tcpUnpaid.pairPlus > 0 },
           },
         ]
       : []),
@@ -608,6 +623,7 @@ export default function EvCalculatorPage() {
             edge: sixCardEdge,
             exposureMult: 1,
             sigma: 0,
+            settled: { short: tcpUnpaid.sixCard > 0 },
           },
         ]
       : []),
@@ -648,27 +664,10 @@ export default function EvCalculatorPage() {
       : baseAction;
   const collection = Math.max(0, num(collectionFee));
 
-  // Three Card: every player's real hand against one dealer hand. EV is exact per player; the table's SD comes
-  // from 100,000 dealt rounds settled from the bank (seats share the dealer, side bets ride on the same cards).
-  const tcpTable: ThreeCardTable = {
-    rules: tcpRules,
-    bonus: tcpBonus,
-    seats: seats.map((seat) => ({
-      ante: seat.main,
-      pairPlus: pairPlusSidebet ? seat.side(pairPlusSidebet.sidebet_id) : 0,
-      sixCard: sixCardSidebet ? seat.side(sixCardSidebet.sidebet_id) : 0,
-      style: seat.style,
-    })),
-    pairPlusPayouts,
-    sixCardPayouts,
-  };
-  const tcpTableKey = isThreeCard ? JSON.stringify({ bank: bankAmount, table: tcpTable }) : "";
-  const tcpTableMoments = useThreeCardTableMoments(tcpTableKey);
   const anteEv = isThreeCard ? sumSeats((seat) => seat.main * antePlayExact(tcpRules, tcpBonus, seat.style).edge) : 0;
-  const anteCoverage = anteAction > 0 ? anteBooked / anteAction : 1;
   const threeCardMoments =
     isThreeCard && tcpTableMoments
-      ? { ev: anteEv * anteCoverage, variance: tcpTableMoments.variance, ignoreCoverage: true }
+      ? { ev: anteEv + tcpUnpaid.antePlay, variance: tcpTableMoments.variance, ignoreCoverage: true }
       : undefined;
 
   const result = game
@@ -684,6 +683,7 @@ export default function EvCalculatorPage() {
           edge: isThreeCard ? (anteAction > 0 ? anteEv / anteAction : tcpExact.edge) : isTwoWay ? TWO_WAY_WINNER.edge : game.edge_pct,
           exposureMult: isThreeCard ? tcpExposure : game.exposure_mult || 1,
           sigma: isThreeCard ? Math.sqrt(tcpExact.variance) : mainSigmaValue,
+          settled: isThreeCard ? { short: tcpUnpaid.antePlay > 0 } : undefined,
           seats:
             isBaccarat || isThreeCard
               ? undefined
@@ -692,24 +692,35 @@ export default function EvCalculatorPage() {
             ? { ev: baccaratMomentsSettled.ev, variance: baccaratMomentsSettled.variance, ignoreCoverage: true }
             : threeCardMoments,
         },
-        sides: isBaccarat
-          ? hpcFrogLayers
-          : sideLayers.map((l) => ({
-              actionOffered: l.actionOffered,
-              edge: l.edge,
-              exposureMult: l.exposureMult,
-              sigma: l.sigma,
-              seats: "seats" in l ? l.seats : undefined,
-            })),
+        sides: [
+          ...(isBaccarat ? hpcFrogLayers : []),
+          ...sideLayers.map((l) => ({
+            actionOffered: l.actionOffered,
+            edge: l.edge,
+            exposureMult: l.exposureMult,
+            sigma: l.sigma,
+            seats: "seats" in l ? l.seats : undefined,
+            settled: "settled" in l ? l.settled : undefined,
+          })),
+        ],
         spots: 1,
         rho: rhoVal,
       })
     : null;
 
+  /** The main edge is a stored figure nobody has verified: show it as an estimate, with its range. */
+  const estimatedEdge = Boolean(game && !game.verified && !isBaccarat && !isThreeCard && !isTwoWay);
+  const storedEdge = game ? (estimatedEdge ? `unverified, ${game.edge_text || `~${(game.edge_pct * 100).toFixed(2)}%`}` : `${(game.edge_pct * 100).toFixed(3)}%`) : "";
+
   // A finished simulation is only valid for the inputs it ran on. Key it to those inputs and only show
   // it while the key still matches, so the panel never displays ruin/drawdown that predates an edit.
   const simKey = `${calcId}|${gameId}|${bank}|${JSON.stringify(players)}|${collectionFee}|${mainSigma}|${sideSigma}|${rho}|${roundsPerSession}|${tcpRules}|${tcpBonus}`;
   const simResult = sim && sim.key === simKey ? sim.result : null;
+
+  const simRounds = Math.min(MAX_ROUNDS, Math.max(1, Math.round(num(roundsPerSession, 50))));
+  const simSessions = Math.min(4000, Math.floor(MAX_SIM_ROUNDS / simRounds));
+  /** Bets in the EV above that the dealt-hand baccarat simulation doesn't model. */
+  const notSimulated = isBaccarat ? [...hpcFrogRows.filter((row) => row.action > 0).map((row) => row.name), ...sideLayers.map((l) => l.name)] : [];
 
   function runSim() {
     if (!result) return;
@@ -720,8 +731,8 @@ export default function EvCalculatorPage() {
           bank: bankAmount,
           collection,
           bets: baccaratBets,
-          sessions: SIM_SESSIONS,
-          roundsPerSession: Math.max(1, Math.round(num(roundsPerSession, 50))),
+          sessions: simSessions,
+          roundsPerSession: simRounds,
           seed: 0x9e3779b1,
           payouts: baccaratPayouts,
         }),
@@ -737,8 +748,8 @@ export default function EvCalculatorPage() {
           bank: bankAmount,
           collection,
           table: tcpTable,
-          sessions: SIM_SESSIONS,
-          roundsPerSession: Math.max(1, Math.round(num(roundsPerSession, 50))),
+          sessions: simSessions,
+          roundsPerSession: simRounds,
           seed: 0x9e3779b1,
         }),
       });
@@ -760,8 +771,8 @@ export default function EvCalculatorPage() {
         layers,
         spots: 1,
         rho: rhoVal,
-        sessions: SIM_SESSIONS,
-        roundsPerSession: Math.max(1, Math.round(num(roundsPerSession, 50))),
+        sessions: simSessions,
+        roundsPerSession: simRounds,
         seed: 0x9e3779b1,
       }),
     });
@@ -870,9 +881,10 @@ export default function EvCalculatorPage() {
                   : isTwoWay
                     ? `~${(TWO_WAY_WINNER.edge * 100).toFixed(0)}% skill-leak estimate · two Antes + Play`
                     : isUth
-                      ? `edge ${(game.edge_pct * 100).toFixed(3)}% of Ante · exposure ×${game.exposure_mult}`
-                      : `edge ${(game.edge_pct * 100).toFixed(3)}% · exposure ×${game.exposure_mult}`
+                      ? `edge ${storedEdge} of Ante · exposure ×${game.exposure_mult}`
+                      : `edge ${storedEdge} · exposure ×${game.exposure_mult}`
             }
+            warn={estimatedEdge}
           >
             {isBaccarat ? (
               <>
@@ -1010,19 +1022,11 @@ export default function EvCalculatorPage() {
             title={players.length > 1 ? `Side bets · Player ${active + 1}` : "Side bets"}
             subtitle={isBaccarat ? "TTA · settle last" : "settle last"}
           >
-            {gameSidebets.filter((sb) => {
-              const frog = matchHpcFrogSidebet(sb.name);
-              return frog !== "nineSeven" && frog !== "nineOne";
-            }).length === 0 ? (
+            {listedSidebets.length === 0 ? (
               <p className="text-xs text-muted">This game has no side bets recorded.</p>
             ) : (
               <div className="space-y-3">
-                {gameSidebets
-                  .filter((sb) => {
-                    const frog = matchHpcFrogSidebet(sb.name);
-                    return frog !== "nineSeven" && frog !== "nineOne";
-                  })
-                  .map((sb) => (
+                {listedSidebets.map((sb) => (
                   <div key={sb.sidebet_id}>
                     <BetRow
                       label={sb.name}
@@ -1035,18 +1039,19 @@ export default function EvCalculatorPage() {
                           ? "edge from Monte Carlo"
                           : isBaccarat && matchBaccaratSidebet(sb.name)
                             ? "edge from hand settlement"
-                            : matchHpcFrogSidebet(sb.name) === "eightSix"
-                              ? "25:1 · any 8 over 6 · 21.8% house"
+                            : isBaccaratHpc && matchHpcFrogSidebet(sb.name) === "eightSix"
+                              ? `${hpcFrogPayoutFromRows("eightSix", paytableRowsOf(sb.sidebet_id))}:1 · any 8 over 6 · ${(realizedHpcFrogEdge("eightSix", hpcFrogPayoutFromRows("eightSix", paytableRowsOf(sb.sidebet_id))) * 100).toFixed(1)}% house`
                               : sb === pairPlusSidebet
                                 ? "edge from 22,100-hand combinatorics"
                                 : sb === sixCardSidebet
                                   ? "edge from C(52,6)"
                                   : isTwoWay && matchTwoWayWinnerBonus(sb.name)
-                                    ? "9.90% to-1 · 7-card joker"
+                                    ? `${(twoWayBonusBaseEdge * 100).toFixed(2)}% to-1 · 7-card joker`
                                     : isPaiGow && matchFortuneBonus(sb.name)
-                                      ? "7.77% to-1 · no Envy"
-                                      : `edge ${(sb.edge_pct * 100).toFixed(2)}%`
+                                      ? `${(fortuneBaseEdge * 100).toFixed(2)}% to-1 · no Envy`
+                                      : `${sb.verified ? "edge" : "unverified edge ~"} ${(sb.edge_pct * 100).toFixed(2)}%`
                       }
+                      warn={!isModeledSidebet(sb) && (unknownEdgeSidebet(sb) || !sb.verified)}
                       highlight={isHighValueSidebet(sb.name)}
                       value={sideSizes[sb.sidebet_id] ?? ""}
                       onChange={(v) => setSideSizes((prev) => ({ ...prev, [sb.sidebet_id]: v }))}
@@ -1198,7 +1203,7 @@ export default function EvCalculatorPage() {
                 <span className="num text-muted-strong">
                   ×{Number.isFinite(bbjSfCap) ? Math.floor(bbjSfCap).toLocaleString() : "∞"}
                 </span>{" "}
-                of 7,500:1. Validated ~14.8% fully banked; edge rises when a line cannot be paid in full.
+                of {bbjPayouts.straightFlush.toLocaleString()}:1. Validated ~14.8% fully banked; edge rises when a line cannot be paid in full.
               </p>
             </Panel>
           ) : null}
@@ -1211,9 +1216,7 @@ export default function EvCalculatorPage() {
                     <div className="flex items-baseline justify-between gap-2">
                       <span className="text-xs font-medium text-foreground">Pair Plus</span>
                       <span className="num text-[11px] text-muted">
-                        {pairPlusHitCap + 0.01 >= pairPlusTop
-                          ? `pays full ${pairPlusTop}:1 on a hit`
-                          : `pays ×${pairPlusHitCap.toFixed(1)} of ${pairPlusTop}:1 on a hit`}
+                        {tcpUnpaid.pairPlus > 0 ? `can't always pay ${pairPlusTop}:1` : `pays full ${pairPlusTop}:1 on a hit`}
                       </span>
                     </div>
                     <div className="grid grid-cols-2 gap-4">
@@ -1236,9 +1239,7 @@ export default function EvCalculatorPage() {
                     <div className="flex items-baseline justify-between gap-2">
                       <span className="text-xs font-medium text-foreground">6 Card Bonus</span>
                       <span className="num text-[11px] text-muted">
-                        {sixCardHitCap + 0.01 >= sixCardTop
-                          ? `pays full ${sixCardTop}:1 on a hit`
-                          : `pays ×${sixCardHitCap.toFixed(1)} of ${sixCardTop}:1 on a hit`}
+                        {tcpUnpaid.sixCard > 0 ? `can't always pay ${sixCardTop}:1` : `pays full ${sixCardTop}:1 on a hit`}
                       </span>
                     </div>
                     <div className="grid grid-cols-2 gap-4">
@@ -1397,6 +1398,9 @@ export default function EvCalculatorPage() {
                 />
                 <Metric label="SD / round" value={formatMoney(result.sd)} size="lg" />
               </div>
+              {estimatedEdge ? (
+                <p className="text-xs text-amber-400">Rests on an unverified edge ({game.edge_text || `~${(game.edge_pct * 100).toFixed(2)}%`}), so read it as an estimate.</p>
+              ) : null}
               <div className="flex items-center justify-between rounded-xl border border-border bg-surface-inset px-3 py-2">
                 <span className="text-[11px] font-medium uppercase tracking-wide text-muted">Coverage</span>
                 <span className={`num text-sm font-semibold ${(isBaccarat ? !baccaratUnderbanked : result.fullyBanked) ? "text-emerald-400" : "text-amber-400"}`}>
@@ -1404,7 +1408,9 @@ export default function EvCalculatorPage() {
                     ? baccaratUnderbanked
                       ? "underbanked on a hit"
                       : "hits fully paid"
-                    : `${result.coveragePct.times(100).toFixed(1)}%${result.fullyBanked ? "" : " · underbanked"}`}
+                    : result.fullyBanked || result.coveragePct.lessThan(1)
+                      ? `${result.coveragePct.times(100).toFixed(1)}%${result.fullyBanked ? "" : " · underbanked"}`
+                      : "underbanked on a big hit"}
                 </span>
               </div>
               <div className="grid grid-cols-2 gap-4">
@@ -1464,7 +1470,7 @@ export default function EvCalculatorPage() {
             <div className="flex items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-semibold text-foreground">Monte Carlo</h2>
-                <p className="text-xs text-muted">{SIM_SESSIONS.toLocaleString()} sessions</p>
+                <p className="text-xs text-muted">{simSessions.toLocaleString()} sessions · up to {MAX_ROUNDS.toLocaleString()} rounds each</p>
               </div>
               <div className="flex items-end gap-2">
                 <label className="block">
@@ -1477,6 +1483,11 @@ export default function EvCalculatorPage() {
               </div>
             </div>
 
+            {notSimulated.length > 0 ? (
+              <p className="text-xs text-amber-400">
+                Not in the simulation: {notSimulated.join(", ")}. The EV above includes them, so the two won&apos;t match.
+              </p>
+            ) : null}
             {simResult ? (
               <div className="space-y-3">
                 <div className="grid grid-cols-2 gap-4">
@@ -1485,7 +1496,7 @@ export default function EvCalculatorPage() {
                   <Metric
                     label="Ruin within the session"
                     value={`${(simResult.riskOfRuin * 100).toFixed(1)}%`}
-                    hint={`over ${Math.max(1, Math.round(num(roundsPerSession, 50)))} rounds`}
+                    hint={`over ${simRounds} rounds`}
                     tone={simResult.riskOfRuin > 0.1 ? "warning" : "neutral"}
                   />
                   <Metric label="Median session P&L" value={formatMoney(simResult.medianSessionPnl)} tone={simResult.medianSessionPnl < 0 ? "negative" : "positive"} />
@@ -1496,7 +1507,7 @@ export default function EvCalculatorPage() {
                   {isBaccarat
                     ? "Each round is a dealt hand settled from the running bank (Player, Banker, Tie, Panda/Koi, Dragon), minus collection. Ruin is the bank touching zero; coverage gets worse as the stack shrinks."
                     : isThreeCard
-                    ? "Each round is dealt from a single deck: the player plays or folds by the chosen style, and Pair Plus and the 6 Card Bonus are judged on the same cards, so long-shot wins and their overlap with the Ante are real, not a normal curve. Paid from the running bank (Ante/Play, then Pair Plus, then 6 Card), minus collection; the sim EV can sit a little above the analytic one when the bank is too short to pay a big hit."
+                    ? "Each round is dealt from a single deck: the player plays or folds by the chosen style, and Pair Plus and the 6 Card Bonus are judged on the same cards, so long-shot wins and their overlap with the Ante are real, not a normal curve. Paid from the running bank (Ante/Play, then Pair Plus, then 6 Card), minus collection. The EV above settles every round from the full bank; here the bank shrinks and grows, so a short one can drift apart from it."
                     : "The simulated EV should match the analytic EV above (a consistency check); the value the sim adds is the distribution — ruin, drawdown, and the P5–P95 spread over a finite session. Normal-approximation caveat applies to side-bet tails."}
                 </p>
               </div>
@@ -1548,12 +1559,12 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-function Panel({ title, subtitle, children }: { title: string; subtitle?: string; children: React.ReactNode }) {
+function Panel({ title, subtitle, warn = false, children }: { title: string; subtitle?: string; warn?: boolean; children: React.ReactNode }) {
   return (
     <section className="space-y-3 rounded-2xl border border-border bg-surface p-4">
       <div className="flex items-baseline justify-between gap-2">
         <h2 className="text-sm font-semibold text-foreground">{title}</h2>
-        {subtitle ? <span className="num text-xs text-muted">{subtitle}</span> : null}
+        {subtitle ? <span className={`num text-xs ${warn ? "text-amber-400" : "text-muted"}`}>{subtitle}</span> : null}
       </div>
       {children}
     </section>
@@ -1577,12 +1588,15 @@ function BetRow({
   value,
   onChange,
   highlight = false,
+  warn = false,
 }: {
   label: string;
   hint?: string;
   value: string;
   onChange: (v: string) => void;
   highlight?: boolean;
+  /** The hint is an estimate or a gap, not a solved number. */
+  warn?: boolean;
 }) {
   return (
     <label
@@ -1592,7 +1606,7 @@ function BetRow({
     >
       <span className="flex items-baseline justify-between gap-2">
         <span className={`text-xs ${highlight ? "font-medium text-lime-300" : "text-foreground"}`}>{label}</span>
-        {hint ? <span className="num text-[11px] text-muted">{hint}</span> : null}
+        {hint ? <span className={`num text-[11px] ${warn ? "text-amber-400" : "text-muted"}`}>{hint}</span> : null}
       </span>
       <NumInput value={value} onChange={onChange} className="h-11" />
     </label>

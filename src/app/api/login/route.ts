@@ -1,13 +1,14 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { AUTH_COOKIE_NAME, AUTH_COOKIE_OPTIONS } from "@/lib/auth/passphrase";
 import { authenticateLogin } from "@/lib/auth/authenticate";
+import { callerAddress, isCrossSitePost } from "@/lib/auth/requestOrigin";
 import { safeLoginDestination } from "@/lib/auth/loginErrors";
 
 export const dynamic = "force-dynamic";
 
 function loginErrorRedirect(request: NextRequest, from: string, error: string): NextResponse {
   const url = new URL("/login", request.nextUrl.origin);
-  url.searchParams.set("error", error);
+  if (error) url.searchParams.set("error", error);
   if (from && from !== "/") url.searchParams.set("from", from);
   const response = NextResponse.redirect(url, 303);
   response.headers.set("Cache-Control", "no-store");
@@ -15,16 +16,17 @@ function loginErrorRedirect(request: NextRequest, from: string, error: string): 
 }
 
 export async function POST(request: NextRequest) {
+  if (isCrossSitePost(request)) return loginErrorRedirect(request, "/", "");
   const formData = await request.formData();
   const from = safeLoginDestination(String(formData.get("from") ?? "/"));
-  const address = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
+  const address = callerAddress(request);
   const username = String(formData.get("username") ?? "").trim();
 
   const result = await authenticateLogin({
     mode: String(formData.get("mode") ?? "account"),
     username,
     passphrase: String(formData.get("passphrase") ?? ""),
-    attemptKey: `${address}:${username.toLowerCase() || "admin"}`,
+    attemptKey: `user:${address}:${username.toLowerCase().slice(0, 64)}`,
     addressKey: address,
   });
 

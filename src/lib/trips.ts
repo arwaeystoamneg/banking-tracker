@@ -1,4 +1,5 @@
 import { Decimal, d } from "@/lib/decimal";
+import { sessionSpanMinutes } from "@/lib/dates";
 import { sessionCardrooms } from "@/lib/names";
 import type { Session } from "@/lib/validation/schemas";
 import { byPlayTimeNewestFirst, isSessionOpen } from "@/lib/sessionHelpers";
@@ -23,14 +24,6 @@ export interface Trip {
   totalMinutes: number;
 }
 
-function durationMinutes(timeIn: string, timeOut: string): number {
-  const [inH, inM] = timeIn.split(":").map(Number);
-  const [outH, outM] = timeOut.split(":").map(Number);
-  if (![inH, inM, outH, outM].every(Number.isFinite)) return 0;
-  const elapsed = outH * 60 + outM - (inH * 60 + inM);
-  return elapsed < 0 ? elapsed + 24 * 60 : elapsed;
-}
-
 function summarize(name: string, sessions: Session[]): Trip {
   const casinos: string[] = [];
   const seenCasinos = new Set<string>();
@@ -50,7 +43,7 @@ function summarize(name: string, sessions: Session[]): Trip {
       completedCount += 1;
       totalBuyIn = totalBuyIn.plus(s.buy_in);
       netCash = netCash.plus(d(s.buy_out).minus(s.buy_in));
-      if (s.time_in && s.time_out) totalMinutes += durationMinutes(s.time_in, s.time_out);
+      totalMinutes += sessionSpanMinutes(s.date, s.time_in, s.time_out) ?? 0;
     }
   }
 

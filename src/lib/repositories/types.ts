@@ -37,6 +37,17 @@ export class NotFoundError extends Error {
   }
 }
 
+/** Two different rows in the sheet carry the same id (a row copied by hand), so an edit can't tell which it means. */
+export class DuplicateRowError extends Error {
+  constructor(
+    public readonly tab: string,
+    public readonly id: string,
+  ) {
+    super(`Two different rows in the ${tab} sheet have the same id (${id}). Give one of them a new id in the sheet, then try again.`);
+    this.name = "DuplicateRowError";
+  }
+}
+
 /**
  * Every tab shares this shape. `update` takes the version the client last read (`expectedVersion`,
  * the row's `_row_version`) and throws ConflictError if the stored row has moved on — this is the
@@ -54,6 +65,11 @@ export interface CrudRepository<T, TCreate, TPatch> {
   /** `id`, when given, is used verbatim instead of generating a new one — see lib/ids.ts. */
   create(data: TCreate, id?: string): Promise<T>;
   update(id: string, patch: TPatch, expectedVersion: number): Promise<T>;
+  /**
+   * Many updates in one read and one write, for changes to a whole trip. A row that changed since `expectedVersion`
+   * (or is gone) is left alone and its id returned in `skipped`.
+   */
+  updateMany?(edits: { id: string; patch: TPatch; expectedVersion: number }[]): Promise<{ skipped: string[] }>;
   remove(id: string, expectedVersion: number): Promise<void>;
 }
 

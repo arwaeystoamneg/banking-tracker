@@ -1,5 +1,6 @@
 import { db, getActivePrincipalId, setLastSyncedAt, type CacheTab } from "@/offline/db";
 import { isQueueTab, TAB_CLIENT_CONFIG } from "@/offline/tabConfig";
+import { principalHeader } from "@/offline/principal";
 import { queueItemMatchesPrincipal } from "@/offline/legacyQueue";
 import { recentState } from "@/offline/recent";
 import { withDefaults } from "@/offline/defaults";
@@ -33,12 +34,14 @@ export function mergeServerRowsWithLocal(
 /** Fetches a tab fresh from the API and repopulates its Dexie cache — the "revalidate" half of the read path. */
 export async function refreshTabCache(tab: CacheTab): Promise<unknown[]> {
   const { apiPath } = TAB_CLIENT_CONFIG[tab];
-  const res = await fetch(apiPath, { cache: "no-store" });
+  const database = db;
+  const principalId = getActivePrincipalId();
+  const res = await fetch(apiPath, { cache: "no-store", headers: principalHeader(principalId) });
   if (!res.ok) throw new Error(`Failed to fetch ${apiPath}: ${res.status}`);
   const rows: unknown[] = await res.json();
 
-  if (db) {
-    const database = db;
+  // Switched accounts while it loaded: this list is the other account's.
+  if (database && getActivePrincipalId() === principalId) {
     const table = database.table(tab);
     const { idField } = TAB_CLIENT_CONFIG[tab];
     await database.transaction("rw", table, database.writeQueue, async () => {
@@ -51,7 +54,6 @@ export async function refreshTabCache(tab: CacheTab): Promise<unknown[]> {
         !isQueueTab(tab),
         (id) => recentState(tab, id),
       );
-      const principalId = getActivePrincipalId();
       const queued =
         !isQueueTab(tab) || principalId == null
           ? []

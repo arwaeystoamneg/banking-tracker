@@ -188,7 +188,8 @@ export async function currentRegisteredUser(token: AuthUser): Promise<AuthUser |
   if (!token.registered || !token.accountVersion) return null;
   let account: RegisteredAccount | null;
   try {
-    account = await findRegisteredAccount(token.userId);
+    // The shared copy can be a few seconds old: check live before signing out someone who just signed up.
+    account = (await findRegisteredAccount(token.userId)) ?? (await findRegisteredAccount(token.userId, true));
   } catch (error) {
     console.error("Could not read registered accounts; trusting the sign-in cookie", error);
     return token.role === "demo"

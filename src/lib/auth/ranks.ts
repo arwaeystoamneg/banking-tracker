@@ -121,9 +121,10 @@ export async function setRank(
   if (accountId === OWNER_ACCOUNT_ID) return;
   const repo = await store();
   const stamp = { updated_by: updatedBy, updated_at: new Date().toISOString() };
-  const existing = await repo.get(accountId);
+  // The row listRanks uses for this person (the last one), however its id was typed in the sheet.
+  const existing = (await (repo.listFresh ?? repo.list)()).findLast((rank) => normalize(rank.account_id) === accountId);
   if (existing) {
-    await repo.update(accountId, { ...change, name, ...stamp }, existing._row_version);
+    await repo.update(existing.account_id, { ...change, name, ...stamp }, existing._row_version);
   } else {
     await repo.create({ name, role: change.role ?? "", frozen: change.frozen ?? false, ...stamp }, accountId);
   }

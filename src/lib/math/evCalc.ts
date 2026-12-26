@@ -39,6 +39,11 @@ export interface EVLayerInput {
    * Var = c²·[ρ·(Σ σᵢwᵢ)² + (1−ρ)·Σ (σᵢwᵢ)²], c = booked/offered. Equal seats give the old σ·w·√(n[1+ρ(n−1)]).
    */
   seats?: { offered: number; sigma: number }[];
+  /**
+   * `edge` already accounts for hits the bank can't pay in full, so the wager counts whole (the bank does collect all of
+   * it). `short`: some hit can't be paid in full, which makes the setup underbanked.
+   */
+  settled?: { short: boolean };
 }
 
 export interface EVInput {
@@ -112,7 +117,7 @@ function bookLayer(layer: EVLayerInput, availableBank: Decimal, spots: number, r
   remainingBank: Decimal;
 } {
   const offered = d(layer.actionOffered);
-  const ignoreCoverage = Boolean(layer.exactMoments?.ignoreCoverage);
+  const ignoreCoverage = Boolean(layer.exactMoments?.ignoreCoverage || layer.settled);
   const booked = ignoreCoverage ? offered : actionBooked(offered, availableBank, layer.exposureMult);
   const bankUsed = ignoreCoverage ? d(0) : booked.times(layer.exposureMult);
   const coverage = ignoreCoverage ? d(1) : coverageOf(booked, offered);
@@ -164,7 +169,9 @@ export function computeBankingEV(input: EVInput): EVResult {
 
   const offeredTotal = sides.reduce((acc, s) => acc.plus(s.offered), base.offered);
   const bookedTotal = sides.reduce((acc, s) => acc.plus(s.booked), base.booked);
-  const fullyBanked = base.booked.greaterThanOrEqualTo(base.offered) && sides.every((s) => s.booked.greaterThanOrEqualTo(s.offered));
+  const fullyBanked =
+    ![input.base, ...input.sides].some((layer) => layer.settled?.short) &&
+    base.booked.greaterThanOrEqualTo(base.offered) && sides.every((s) => s.booked.greaterThanOrEqualTo(s.offered));
 
   const positiveEv = ev.greaterThan(0);
   const ruin = variance.isZero()

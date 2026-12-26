@@ -1,9 +1,9 @@
-import { formatBackerPaid, parseBackerPaid, UNASSIGNED } from "@/lib/backing";
+import { formatBackerPaid, sessionPaidMap, UNASSIGNED } from "@/lib/backing";
 import type { Session } from "@/lib/validation/schemas";
 
 /** The session's `backer_paid` after one backer pays (or un-pays) their slip. */
-export function backerPaidWith(session: Pick<Session, "backer_paid">, name: string, paid: boolean): string {
-  const map = parseBackerPaid(session.backer_paid);
+export function backerPaidWith(session: Pick<Session, "backer_paid" | "backing" | "payroll_paid_at">, name: string, paid: boolean): string {
+  const map = sessionPaidMap(session);
   if (paid) map.set(name.toLowerCase(), { name, at: new Date().toISOString() });
   else map.delete(name.toLowerCase());
   return formatBackerPaid(map);

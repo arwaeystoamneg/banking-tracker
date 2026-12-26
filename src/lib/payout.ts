@@ -3,7 +3,7 @@
  * bank's side a paytable is a risk-disclosure document: the max multiple is the tail exposure a single
  * hand can hit, and per the domain doc it usually matters more than the named top line.
  *
- * Handles "8000:1", "3:2", "0.95:1", bare "50", and returns null for non-numeric outcomes
+ * Handles "8000:1", "50 to 1", "40-1", "3:2", "0.95:1", bare "50", and returns null for non-numeric outcomes
  * ("push", "TBD", "Room-specific", "").
  */
 export function payoutMultiple(payout: string): number | null {
@@ -11,7 +11,7 @@ export function payoutMultiple(payout: string): number | null {
   const s = payout.trim().toLowerCase().replace(/,/g, "");
   if (!s) return null;
 
-  const ratio = s.match(/^(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)$/);
+  const ratio = s.match(/^(\d+(?:\.\d+)?)\s*(?::|-|to)\s*(\d+(?:\.\d+)?)$/);
   if (ratio) {
     const numerator = parseFloat(ratio[1]);
     const denominator = parseFloat(ratio[2]);

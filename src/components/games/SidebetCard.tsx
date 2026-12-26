@@ -5,6 +5,7 @@ import type { Paytable, Sidebet } from "@/lib/validation/schemas";
 import { VerifiedBadge } from "@/components/games/VerifiedBadge";
 import { PaytableGrid } from "@/components/games/PaytableGrid";
 import { Button } from "@/components/ui/Button";
+import { CommitInput, CommitNumber } from "@/components/games/CommitInput";
 import { maxPayoutMultiple } from "@/lib/payout";
 import { highValueSidebetTag } from "@/lib/gameFamily";
 import { useSidebets } from "@/hooks/useSidebets";
@@ -58,14 +59,12 @@ export function SidebetCard({ sidebet, rows, readOnly = false }: { sidebet: Side
       }`}
     >
       <div className="flex items-center justify-between gap-2">
-        <input
-          defaultValue={sidebet.name}
+        <CommitInput
+          value={sidebet.name}
           readOnly={readOnly}
-          onBlur={(event) => {
-            const name = event.target.value.trim();
-            if (!readOnly && name && name !== sidebet.name) {
-              void update(sidebet.sidebet_id, { name }, sidebet._row_version);
-            }
+          onCommit={(text) => {
+            const name = text.trim();
+            if (name && name !== sidebet.name) void update(sidebet.sidebet_id, { name }, sidebet._row_version);
           }}
           className={`h-10 min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-2 text-sm font-semibold outline-none focus:border-border ${
             highValue ? "text-lime-300" : "text-foreground"
@@ -82,16 +81,11 @@ export function SidebetCard({ sidebet, rows, readOnly = false }: { sidebet: Side
       <div className="grid grid-cols-2 gap-2">
         <label className="text-xs text-muted">
           Edge (%)
-          <input
-            defaultValue={sidebet.edge_pct * 100}
+          <CommitNumber
+            percent
+            value={sidebet.edge_pct}
             readOnly={readOnly}
-            inputMode="decimal"
-            onBlur={(event) => {
-              const value = Number(event.target.value);
-              if (!readOnly && Number.isFinite(value) && value / 100 !== sidebet.edge_pct) {
-                void update(sidebet.sidebet_id, { edge_pct: value / 100 }, sidebet._row_version);
-              }
-            }}
+            onCommit={(edge_pct) => void update(sidebet.sidebet_id, { edge_pct }, sidebet._row_version)}
             className="mt-1 h-10 w-full rounded-lg border border-border bg-surface-inset px-2 text-sm text-foreground"
           />
         </label>

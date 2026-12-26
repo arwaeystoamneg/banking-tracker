@@ -6,7 +6,7 @@ import { sameIdentity } from "@/lib/auth/permissions";
 import { canMarkPayrollPaid } from "@/lib/payroll";
 import { NotFoundError } from "@/lib/repositories/types";
 import { confirmFundEntry, getFundEntry, removeFundEntry } from "@/lib/tripRecords";
-import { refreshFundBacking } from "@/lib/api/tripFundAccess";
+import { refreshFundBackingAfterSave } from "@/lib/api/tripFundAccess";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +21,7 @@ export async function PATCH(_request: NextRequest, { params }: Params) {
     const entry = await getFundEntry(id);
     if (!entry) throw new NotFoundError("TripFund", id);
     const saved = entry.status === "pending" ? await confirmFundEntry(entry) : entry;
-    const backing = await refreshFundBacking(entry.trip, user);
+    const backing = await refreshFundBackingAfterSave(entry.trip, user);
     return NextResponse.json({ saved, backing });
   } catch (err) {
     return apiError(err);
@@ -40,7 +40,7 @@ export async function DELETE(request: NextRequest, { params }: Params) {
     const ownPending = entry.status === "pending" && (sameIdentity(entry.person_id, user) || sameIdentity(entry.recorded_by, user));
     if (!editor && !ownPending) throw new AuthorizationError("Only Ray or an admin can change a trip fund");
     await removeFundEntry(id, expectedVersion);
-    const backing = editor ? await refreshFundBacking(entry.trip, user) : null;
+    const backing = editor ? await refreshFundBackingAfterSave(entry.trip, user) : null;
     return NextResponse.json({ ok: true, backing });
   } catch (err) {
     return apiError(err);

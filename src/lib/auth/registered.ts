@@ -95,6 +95,19 @@ function normalize(id: string): string {
   return id.trim().toLowerCase();
 }
 
+/** A name as stored: one form for look-alike Unicode spellings, single spaces. */
+function cleanName(name: string): string {
+  return name.normalize("NFKC").trim().replace(/\s+/g, " ");
+}
+
+/**
+ * Names go into "Name:pct|Name@date" cells and are how backers are matched, so those separators are refused, and so
+ * are invisible characters (a name could otherwise look blank, or exactly like someone else's).
+ */
+function isUsableName(name: string): boolean {
+  return name.length > 0 && name.length <= 60 && /[\p{L}\p{N}]/u.test(name) && !/[|:@\p{C}]/u.test(name);
+}
+
 /** Shared, possibly a few seconds old (the same batched sheet read the data lists use). */
 export async function listRegisteredAccounts(): Promise<RegisteredAccount[]> {
   return (await store()).list();
@@ -132,8 +145,8 @@ export async function createRegisteredAccount(
   reserved: Set<string>,
 ): Promise<RegisteredAccount> {
   const id = normalize(input.username);
-  const name = input.name.trim().replace(/\s+/g, " ");
-  if (!USERNAME_PATTERN.test(id) || !name || name.length > 60 || input.password.length < MIN_PASSWORD_LENGTH) {
+  const name = cleanName(input.name);
+  if (!USERNAME_PATTERN.test(id) || !isUsableName(name) || input.password.length < MIN_PASSWORD_LENGTH) {
     throw new RegistrationError("invalid");
   }
 
@@ -143,7 +156,7 @@ export async function createRegisteredAccount(
   for (const account of existing) {
     taken.add(account.account_id);
     // A declined name is free to reuse; a declined username is not, so nobody inherits another's history.
-    if (account.status !== "declined") taken.add(normalize(account.name));
+    if (account.status !== "declined") taken.add(normalize(cleanName(account.name)));
   }
   if (taken.has(id) || taken.has(normalize(name))) throw new RegistrationError("taken");
   // A flood of sign-ups would bury real ones in the approval card and grow the sheet; cap what's waiting.
@@ -179,10 +192,19 @@ export async function decideRegisteredAccount(
   id: string,
   decision: { status: "approved" | "declined"; role?: ConfiguredAccountRole },
   decidedBy: string,
+  /** Ids and names of configured accounts, which an approved sign-up can't share. */
+  reserved: Set<string> = new Set(),
 ): Promise<RegisteredAccount | null> {
   const repo = await store();
   const account = await repo.get(normalize(id));
   if (!account) return null;
+  if (decision.status === "approved") {
+    // The name was free when they signed up, but someone else may have it by now (a declined name can be reused).
+    const others = (await (repo.listFresh ?? repo.list)()).filter((row) => row.account_id !== account.account_id);
+    const name = normalize(cleanName(account.name));
+    const taken = reserved.has(name) || others.some((row) => row.status === "approved" && normalize(cleanName(row.name)) === name);
+    if (taken) throw new RegistrationError("taken");
+  }
   return repo.update(
     account.account_id,
     {

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { usePaytables } from "@/hooks/usePaytables";
 import { Button } from "@/components/ui/Button";
+import { CommitInput } from "@/components/games/CommitInput";
 import { isPlaceholderPaytableLine } from "@/lib/payout";
 import type { Paytable } from "@/lib/validation/schemas";
 
@@ -47,25 +48,22 @@ export function PaytableGrid({ sidebetId, readOnly = false }: { sidebetId: strin
             const placeholder = isPlaceholderPaytableLine(row.outcome, row.payout);
             return (
               <div key={row.paytable_id} className="grid grid-cols-[1fr_auto_auto] items-center gap-2">
-                <input
+                <CommitInput
                   readOnly={readOnly}
-                  defaultValue={row.outcome === "(invalid)" ? "" : row.outcome}
-                  onBlur={(e) => {
-                    if (readOnly || e.target.value === row.outcome) return;
-                    void update(row.paytable_id, { outcome: e.target.value }, row._row_version);
+                  value={row.outcome === "(invalid)" ? "" : row.outcome}
+                  onCommit={(outcome) => {
+                    // A line has to say what it pays on; the server refuses a blank one.
+                    if (outcome.trim()) void update(row.paytable_id, { outcome }, row._row_version);
                   }}
                   className={`h-10 rounded-lg border bg-surface-inset px-2 text-sm text-foreground outline-none focus:border-emerald-500/70 ${
                     placeholder ? "border-amber-500/50" : "border-border"
                   }`}
                   placeholder="Outcome"
                 />
-                <input
+                <CommitInput
                   readOnly={readOnly}
-                  defaultValue={row.payout}
-                  onBlur={(e) => {
-                    if (readOnly || e.target.value === row.payout) return;
-                    void update(row.paytable_id, { payout: e.target.value }, row._row_version);
-                  }}
+                  value={row.payout}
+                  onCommit={(payout) => void update(row.paytable_id, { payout }, row._row_version)}
                   className={`num h-10 w-24 rounded-lg border bg-surface-inset px-2 text-right text-sm font-semibold text-foreground outline-none focus:border-emerald-500/70 ${
                     placeholder ? "border-amber-500/50" : "border-border"
                   }`}

@@ -1,7 +1,7 @@
 import { sameIdentity } from "@/lib/auth/permissions";
 import { isAdmin, type AuthUser, type TeamMember } from "@/lib/auth/types";
 import { d, type Decimal } from "@/lib/decimal";
-import { normalizeTime, sessionSpanMinutes } from "@/lib/dates";
+import { isIsoDate, normalizeTime, sessionSpanMinutes } from "@/lib/dates";
 import { isSessionOpen, sessionPlayerName } from "@/lib/sessionHelpers";
 import type { PayrollMember, Session } from "@/lib/validation/schemas";
 
@@ -45,7 +45,8 @@ export function sessionEmployee(session: Session, employees: TeamMember[]): Team
 export type PayrollState = "before_tracking" | "in_progress" | "unpaid" | "paid";
 
 export function payrollState(session: Session): PayrollState {
-  if (session.date < PAYROLL_START_DATE) return "before_tracking";
+  // A date nobody can read (typed by hand without a year) stays in payroll: hiding it would hide pay that's owed.
+  if (isIsoDate(session.date) && session.date < PAYROLL_START_DATE) return "before_tracking";
   if (session.payroll_paid_at) return "paid";
   if (isSessionOpen(session)) return "in_progress";
   return "unpaid";
@@ -80,8 +81,10 @@ export function sessionHours(session: Pick<Session, "time_in" | "time_out"> & { 
 
 export function formatHours(hours: Decimal | null): string {
   if (hours === null) return "—";
-  const whole = hours.floor();
-  const minutes = hours.minus(whole).times(60).round().toNumber();
+  // Rounded to the minute first, so 0.9999… hours reads "1h", not "0h 60m".
+  const total = hours.times(60).round();
+  const whole = total.dividedBy(60).floor();
+  const minutes = total.minus(whole.times(60)).toNumber();
   return minutes === 0 ? `${whole.toString()}h` : `${whole.toString()}h ${minutes}m`;
 }
 

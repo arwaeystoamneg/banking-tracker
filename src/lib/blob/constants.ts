@@ -12,4 +12,9 @@ export const EVIDENCE_MAX_BYTES = 2 * 1024 * 1024;
 
 export const EVIDENCE_ALLOWED_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
 
+/** Where a report's photos live in our own store. The key is client-supplied, and a full URL would be fetched as is. */
+export function isEvidenceKeyFor(lossId: string, blobKey: string): boolean {
+  return Boolean(lossId) && blobKey.startsWith(`loss-evidence/${lossId}/`) && !/:|\\|\.\.|[?#%]/.test(blobKey);
+}
+
 export const EVIDENCE_JPEG_QUALITY = 0.82;

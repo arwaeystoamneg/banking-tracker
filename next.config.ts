@@ -9,7 +9,8 @@ const withSerwist = withSerwistInit({
   disable: process.env.NODE_ENV !== "production",
   // Registration is handled explicitly so development can remove stale workers from localhost.
   register: false,
-  reloadOnOnline: true,
+  // Reloading when signal comes back would throw away a half-typed form; the sync loop handles reconnecting.
+  reloadOnOnline: false,
   additionalPrecacheEntries: [{ url: "/offline.html", revision: "2" }],
 });
 

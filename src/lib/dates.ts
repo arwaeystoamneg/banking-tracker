@@ -26,9 +26,42 @@ export function currentTimeString(): string {
   return format(new Date(), "HH:mm");
 }
 
+/** The date, or the text as typed when it isn't one: a hand-typed cell must never crash the page showing it. */
 export function formatDateForDisplay(dateString: string): string {
-  return format(new Date(`${dateString}T00:00:00`), "MMM d, yyyy");
+  const date = new Date(`${dateString}T00:00:00`);
+  return Number.isFinite(date.getTime()) ? format(date, "MMM d, yyyy") : dateString || "No date";
 }
+
+/** True for a date as the app stores it. Dates are compared as text, which only works in this form. */
+export function isIsoDate(value: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+/**
+ * A date as the app stores it ("2026-10-20"), from however it was typed into the sheet: "10/20/2026", "10/20/26",
+ * "2026-10-5" or "Oct 20, 2026". Without a year, or if it isn't a real date, it is returned trimmed, unchanged.
+ */
+export function normalizeDate(value: string): string {
+  const text = value.trim();
+  if (isIsoDate(text)) return text;
+  const iso = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(text);
+  const us = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4}|\d{2})$/.exec(text);
+  const named = /^(?:[a-z]{3,9},?\s+)?([a-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})$/i.exec(text);
+  const parts = iso
+    ? [iso[1], iso[2], iso[3]]
+    : us
+      ? [us[3].length === 2 ? `20${us[3]}` : us[3], us[1], us[2]]
+      : named
+        ? [named[3], String(MONTHS.indexOf(named[1].toLowerCase()) + 1), named[2]]
+        : null;
+  if (!parts) return text;
+  const [y, m, d] = parts.map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d));
+  if (m < 1 || date.getUTCMonth() !== m - 1 || date.getUTCDate() !== d) return text;
+  return date.toISOString().slice(0, 10);
+}
+
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
 /** `datetime-local` value in the user's local zone, e.g. "2026-08-21T14:30". */
 export function toDateTimeLocalValue(date = new Date()): string {
@@ -70,6 +103,11 @@ function cardroomStamp(at: Date): string {
 
 function previousDay(date: string): string {
   return format(subDays(new Date(`${date}T12:00:00`), 1), "yyyy-MM-dd");
+}
+
+/** Today in the cardrooms' timezone. The server runs in UTC, where it's already tomorrow by late afternoon. */
+export function cardroomToday(now = new Date()): string {
+  return cardroomStamp(now).slice(0, 10);
 }
 
 /**
@@ -182,6 +220,7 @@ export function formatDateRange(start: string, end: string): string {
   if (!end || start === end) return formatDateForDisplay(start);
   const a = new Date(`${start}T00:00:00`);
   const b = new Date(`${end}T00:00:00`);
+  if (!Number.isFinite(a.getTime() + b.getTime())) return `${formatDateForDisplay(start)} – ${formatDateForDisplay(end)}`;
   if (a.getFullYear() !== b.getFullYear()) return `${formatDateForDisplay(start)} – ${formatDateForDisplay(end)}`;
   if (a.getMonth() === b.getMonth()) return `${format(a, "MMM d")} – ${format(b, "d, yyyy")}`;
   return `${format(a, "MMM d")} – ${format(b, "MMM d, yyyy")}`;

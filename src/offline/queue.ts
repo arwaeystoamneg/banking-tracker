@@ -7,7 +7,9 @@ import {
   type WriteQueueItem,
 } from "@/offline/db";
 import { TAB_CLIENT_CONFIG } from "@/offline/tabConfig";
+import { formatBackerPaid, parseBackerPaid } from "@/lib/backing";
 import { makeId, type IdKind } from "@/lib/ids";
+import { principalHeader } from "@/offline/principal";
 import { queueItemMatchesPrincipal } from "@/offline/legacyQueue";
 import { markRecent } from "@/offline/recent";
 
@@ -37,7 +39,10 @@ export async function enqueueCreate(tab: QueueTab, payload: Record<string, unkno
   const { idField } = TAB_CLIENT_CONFIG[tab];
   const id = makeId(TAB_ID_KIND[tab]);
 
-  await database.transaction("rw", database.table(tab), database.writeQueue, async () => {
+  await database.transaction("rw", database.table(tab), database.writeQueue, database.meta, async () => {
+    // Filed from a screen still open on a session that was since merged into another: point it at that one.
+    const parent = typeof payload.session_id === "string" && payload.session_id ? await database.meta.get(aliasKey("sessions", payload.session_id)) : undefined;
+    if (parent) payload = { ...payload, session_id: parent.value };
     await database.table(tab).put({ ...payload, [idField]: id, _row_version: 0 });
     await database.writeQueue.add({
       tab,
@@ -53,22 +58,37 @@ export async function enqueueCreate(tab: QueueTab, payload: Record<string, unkno
   return id;
 }
 
-/** Optimistic update: patches the local cache row immediately, queues the real write. */
+/**
+ * Optimistic update: patches the local cache row immediately, queues the real write.
+ * `original` is the row as a form showed it when the person started typing. With it, only what they changed is sent,
+ * and anything saved elsewhere to those same fields in the meantime is a conflict instead of being overwritten.
+ */
 export async function enqueueUpdate(
   tab: QueueTab,
   id: string,
   patch: Record<string, unknown>,
   expectedVersion: number,
+  original?: Record<string, unknown>,
 ): Promise<void> {
   if (!db) throw new Error("Offline queue is only available in the browser");
   const database = db;
   const principalId = requireActivePrincipal();
 
-  await database.transaction("rw", database.table(tab), database.writeQueue, async () => {
-    const existing = (await database.table(tab).get(id)) as Record<string, unknown> | undefined;
+  await database.transaction("rw", database.table(tab), database.writeQueue, database.meta, async () => {
+    let existing = (await database.table(tab).get(id)) as Record<string, unknown> | undefined;
+    if (!existing) {
+      const alias = await database.meta.get(aliasKey(tab, id));
+      if (alias) {
+        id = alias.value;
+        existing = (await database.table(tab).get(id)) as Record<string, unknown> | undefined;
+      }
+    }
+    const base = original ?? existing;
+    // This phone may have synced the row since the form opened; `original` is what guards the fields being changed.
+    const version = original ? Math.max(expectedVersion, Number(existing?._row_version) || 0) : expectedVersion;
     // Send only what this edit changes. A form re-sending every field from this phone's copy would overwrite
     // anything changed elsewhere since — by another phone, or typed straight into the sheet.
-    const changes = existing ? Object.fromEntries(Object.entries(patch).filter(([key, value]) => !sameValue(existing[key], value))) : patch;
+    const changes = base ? Object.fromEntries(Object.entries(patch).filter(([key, value]) => !sameValue(base[key], value))) : patch;
     if (Object.keys(changes).length === 0) return;
     if (existing) await database.table(tab).put({ ...existing, ...changes });
     await database.writeQueue.add({
@@ -76,8 +96,8 @@ export async function enqueueUpdate(
       op: "update",
       targetId: id,
       payload: changes,
-      expectedVersion,
-      baseValues: existing ? Object.fromEntries(Object.keys(changes).map((key) => [key, existing[key] ?? null])) : undefined,
+      expectedVersion: version,
+      baseValues: base ? Object.fromEntries(Object.keys(changes).map((key) => [key, base[key] ?? null])) : undefined,
       status: "pending",
       createdAt: new Date().toISOString(),
       principalId,
@@ -90,26 +110,23 @@ export async function enqueueDelete(tab: QueueTab, id: string): Promise<void> {
   if (!db) throw new Error("Offline queue is only available in the browser");
   const database = db;
   const principalId = requireActivePrincipal();
-  const existing = await database.table(tab).get(id);
-  const expectedVersion = (existing as { _row_version?: unknown } | undefined)?._row_version;
-  if (typeof expectedVersion !== "number") throw new Error(`Cannot delete missing ${tab}/${id}`);
-
-  // Deleting something whose create never left this phone: cancel it locally instead of sending a create
-  // and then a delete. Only a create that was never sent ("pending") or that the server refused ("blocked")
-  // can be cancelled. One that errored or was mid-send may well have reached the server with the reply lost,
-  // so the delete is queued behind it and removes the row there too.
-  const sameRow = await database.writeQueue.where("tab").equals(tab).filter((item) => item.targetId === id).toArray();
-  const unsentCreate = sameRow.find((item) => item.op === "create" && (item.status === "pending" || item.status === "blocked"));
-  if (unsentCreate) {
-    await database.transaction("rw", database.table(tab), database.writeQueue, async () => {
-      await database.table(tab).delete(id);
-      await database.writeQueue.bulkDelete(sameRow.map((item) => item.id).filter((qid): qid is number => qid !== undefined));
-    });
-    return;
-  }
-
+  // One transaction, so a create can't start sending between looking at the queue and cancelling it.
   await database.transaction("rw", database.table(tab), database.writeQueue, async () => {
+    const existing = await database.table(tab).get(id);
+    const expectedVersion = (existing as { _row_version?: unknown } | undefined)?._row_version;
+    if (typeof expectedVersion !== "number") throw new Error(`Cannot delete missing ${tab}/${id}`);
+
+    // Deleting something whose create never left this phone: cancel it locally instead of sending a create
+    // and then a delete. Only a create that was never sent ("pending") or that the server refused ("blocked")
+    // can be cancelled. One that errored or was mid-send may well have reached the server with the reply lost,
+    // so the delete is queued behind it and removes the row there too.
+    const sameRow = await database.writeQueue.where("tab").equals(tab).filter((item) => item.targetId === id).toArray();
+    const unsentCreate = sameRow.find((item) => item.op === "create" && (item.status === "pending" || item.status === "blocked"));
     await database.table(tab).delete(id);
+    if (unsentCreate) {
+      await database.writeQueue.bulkDelete(sameRow.map((item) => item.id).filter((qid): qid is number => qid !== undefined));
+      return;
+    }
     await database.writeQueue.add({
       tab,
       op: "delete",
@@ -191,32 +208,65 @@ export function canAutoMerge(
   );
 }
 
-async function readDetail(res: Response): Promise<string> {
+/**
+ * `backer_paid` lists every backer who has paid. Two people marking their own slips at the same time both rewrite it,
+ * but each only means their own entry: put this phone's additions and removals on top of the list as it is now.
+ */
+export function rebaseSlips(
+  item: Pick<WriteQueueItem, "payload" | "baseValues">,
+  serverRow: Record<string, unknown>,
+): Pick<WriteQueueItem, "payload" | "baseValues"> | null {
+  if (!item.baseValues || typeof item.payload.backer_paid !== "string") return null;
+  const theirs = String(serverRow.backer_paid ?? "");
+  const before = parseBackerPaid(String(item.baseValues.backer_paid ?? ""));
+  const mine = parseBackerPaid(item.payload.backer_paid);
+  const merged = parseBackerPaid(theirs);
+  for (const [key, entry] of mine) if (!before.has(key)) merged.set(key, entry);
+  for (const key of before.keys()) if (!mine.has(key)) merged.delete(key);
+  return {
+    payload: { ...item.payload, backer_paid: formatBackerPaid(merged) },
+    baseValues: { ...item.baseValues, backer_paid: theirs },
+  };
+}
+
+async function readDetail(res: Response): Promise<{ code: string; detail: string }> {
   try {
     const text = await res.text();
     const parsed = JSON.parse(text) as { message?: string; error?: string };
-    return parsed.message ?? parsed.error ?? text.slice(0, 200);
+    return { code: parsed.error ?? "", detail: parsed.message ?? parsed.error ?? text.slice(0, 200) };
   } catch {
-    return "";
+    return { code: "", detail: "" };
   }
 }
 
-type Outcome = "settled" | "stuck" | "error";
+/** "error" ends the pass (no signal, signed out, slow down); "held" is one row the server failed on, retried next pass. */
+type Outcome = "settled" | "stuck" | "error" | "held";
+
+/** A request that got no answer for this long counts as no signal, so one dead connection can't hold up the queue. */
+const REQUEST_TIMEOUT_MS = 30_000;
+/** Server failures in one pass before giving up until the next: the server itself is down, not one bad row. */
+const MAX_SERVER_ERRORS = 3;
+/** Refusals that are about right now, not about this change: too slow, too early, too many requests. */
+const TEMPORARY = new Set([408, 425, 429]);
 
 export const SIGNED_OUT = "Signed out — sign in again to send this.";
 
 /** Sends one queued write. Updates its queue row to reflect the result and returns what happened. */
 async function sendOne(database: NonNullable<typeof db>, item: WriteQueueItem & { id: number }): Promise<Outcome> {
   const { apiPath } = TAB_CLIENT_CONFIG[item.tab];
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(new Error("The server took too long to answer")), REQUEST_TIMEOUT_MS);
+  const headers = { "Content-Type": "application/json", ...principalHeader(item.principalId ?? getActivePrincipalId()) };
   try {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       let res: Response;
       if (item.op === "create") {
-        res = await fetch(apiPath, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(item.payload) });
+        res = await fetch(apiPath, { method: "POST", headers, signal: abort.signal, body: JSON.stringify(item.payload) });
       } else {
         res = await fetch(`${apiPath}/${item.targetId}`, {
           method: item.op === "update" ? "PATCH" : "DELETE",
-          headers: { "Content-Type": "application/json" },
+          headers,
+          signal: abort.signal,
           body: JSON.stringify(
             item.op === "update"
               ? { patch: item.payload, expectedVersion: item.expectedVersion, baseValues: item.baseValues }
@@ -242,6 +292,13 @@ async function sendOne(database: NonNullable<typeof db>, item: WriteQueueItem & 
       if (res.status === 409 && item.op !== "create") {
         const conflict = (await res.json()) as { serverRow?: Record<string, unknown> };
         const serverRow = conflict.serverRow;
+        if (attempt === 0 && serverRow && item.op === "update") {
+          const rebased = rebaseSlips(item, serverRow);
+          if (rebased) {
+            Object.assign(item, rebased);
+            await database.writeQueue.update(item.id, rebased);
+          }
+        }
         if (attempt === 0 && serverRow && typeof serverRow._row_version === "number" && canAutoMerge(item, serverRow)) {
           // Someone saved other fields of this row in between: apply this edit on top of their version.
           item.expectedVersion = serverRow._row_version;
@@ -253,8 +310,13 @@ async function sendOne(database: NonNullable<typeof db>, item: WriteQueueItem & 
       }
 
       if (res.status >= 400 && res.status < 500) {
-        const detail = res.status === 404 ? "This was deleted on another device." : await readDetail(res);
-        throw new HttpResponseError(res.status, item.op, detail);
+        const { code, detail } = await readDetail(res);
+        // Frozen or rate-limited: nothing wrong with the change itself, so it waits like any unsent write.
+        if (TEMPORARY.has(res.status) || code === "frozen") {
+          await database.writeQueue.update(item.id, { status: "error", lastError: detail || `Try again later (${res.status})` });
+          return "error";
+        }
+        throw new HttpResponseError(res.status, item.op, res.status === 404 ? "This was deleted on another device." : detail);
       }
       throw new HttpResponseError(res.status, item.op);
     }
@@ -267,8 +329,27 @@ async function sendOne(database: NonNullable<typeof db>, item: WriteQueueItem & 
       status: permanent ? "blocked" : "error",
       lastError: err instanceof Error ? err.message : String(err),
     });
-    return permanent ? "stuck" : "error";
+    return permanent ? "stuck" : err instanceof HttpResponseError ? "held" : "error";
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+/** The server's row with this phone's still-unsent edits on top, or null when a delete is waiting. Call in a transaction. */
+async function withQueuedEdits(
+  database: NonNullable<typeof db>,
+  tab: QueueTab,
+  ids: string[],
+  row: Record<string, unknown>,
+  exceptId: number,
+): Promise<Record<string, unknown> | null> {
+  const waiting = await database.writeQueue.where("tab").equals(tab).filter((item) => ids.includes(item.targetId) && item.id !== exceptId).toArray();
+  let result = row;
+  for (const item of waiting.sort((a, b) => (a.id ?? 0) - (b.id ?? 0))) {
+    if (item.op === "delete") return null;
+    if (item.op === "update") result = { ...result, ...item.payload };
+  }
+  return result;
 }
 
 /**
@@ -284,12 +365,15 @@ async function settle(database: NonNullable<typeof db>, item: WriteQueueItem & {
   // The server may answer a create with a row that already existed under another id (the same session saved
   // twice is merged into one). Everything queued for this phone's id then belongs to that row instead.
   const mergedInto = item.op === "create" && serverRow && serverRow[idField] !== item.targetId ? String(serverRow[idField]) : null;
-  await database.transaction("rw", database.table(item.tab), database.writeQueue, database.meta, async () => {
+  const tables = [...new Set([database.table(item.tab), database.rounds, database.reimbursements, database.writeQueue, database.meta])];
+  await database.transaction("rw", tables, async () => {
     if (mergedInto) {
       await database.table(item.tab).delete(item.targetId);
       await database.meta.put({ key: aliasKey(item.tab, item.targetId), value: mergedInto });
+      if (item.tab === "sessions") await repointSession(database, item.targetId, mergedInto);
     }
-    if (serverRow) await database.table(item.tab).put(serverRow);
+    const current = serverRow ? await withQueuedEdits(database, item.tab, [item.targetId, mergedInto ?? item.targetId], serverRow, item.id) : null;
+    if (current) await database.table(item.tab).put(current);
     else await database.table(item.tab).delete(item.targetId);
     await database.writeQueue.delete(item.id);
     await database.meta.delete("signedOut");
@@ -320,6 +404,18 @@ async function settle(database: NonNullable<typeof db>, item: WriteQueueItem & {
   await setLastSyncedAt(new Date().toISOString());
 }
 
+/** Rounds and reimbursements filed against a session that was merged into another now belong to that one. */
+async function repointSession(database: NonNullable<typeof db>, from: string, to: string): Promise<void> {
+  for (const table of [database.rounds, database.reimbursements] as const) {
+    const rows = (await table.toArray()) as { session_id: string }[];
+    for (const row of rows) if (row.session_id === from) await database.table(table.name).put({ ...row, session_id: to });
+  }
+  const queued = await database.writeQueue.filter((other) => other.payload.session_id === from).toArray();
+  for (const other of queued) {
+    if (other.id !== undefined) await database.writeQueue.update(other.id, { payload: { ...other.payload, session_id: to } });
+  }
+}
+
 const aliasKey = (tab: string, id: string) => `alias:${tab}:${id}`;
 
 /** The id a row now lives under, if this phone's copy was merged into an existing row when it synced. */
@@ -330,8 +426,8 @@ export async function mergedId(tab: QueueTab, id: string): Promise<string | null
 
 /**
  * Sends queued writes in the order they were made. A write that needs a decision (conflict, or refused by the server)
- * only holds back later writes to that same row; everything else keeps syncing. A network or server
- * error ends the pass — the next tick retries. Only one flush runs at a time, across browser tabs too.
+ * only holds back later writes to that same row; everything else keeps syncing. A server failure (5xx) holds that row,
+ * and anything filed under it, until the next pass. No signal ends the pass — the next tick retries. Only one flush runs at a time, across browser tabs too.
  */
 export async function flushQueue(): Promise<void> {
   if (!db || flushing) return;
@@ -354,9 +450,25 @@ export async function flushQueue(): Promise<void> {
   }
 }
 
+/** The rows this write is filed under: sent before their parent exists on the server, it would be refused. */
+function parentKeys(item: WriteQueueItem): string[] {
+  // A session never waits for anything: the game it names is only a label.
+  if (item.tab === "sessions") return [];
+  const { session_id, game_id, sidebet_id } = item.payload;
+  return [
+    ...(session_id ? [`sessions:${String(session_id)}`] : []),
+    ...(game_id ? [`games:${String(game_id)}`] : []),
+    ...(sidebet_id ? [`sidebets:${String(sidebet_id)}`] : []),
+  ].filter((key) => key !== rowKey(item));
+}
+
 async function flushPass(database: NonNullable<typeof db>, principalId: string): Promise<void> {
   // Each item is tried at most once per flush, so an error can't spin; items added mid-flush still go.
   const handled = new Set<number>();
+  const held = new Set<string>();
+  /** Held rows that already exist on the server: what's filed under them can still go. */
+  const heldEdits = new Set<string>();
+  let serverErrors = 0;
   for (;;) {
     const all = (await database.writeQueue.toArray()).filter((item) => queueItemMatchesPrincipal(item, principalId));
     const stuckRows = new Set(all.filter((item) => STUCK.has(item.status)).map(rowKey));
@@ -370,12 +482,24 @@ async function flushPass(database: NonNullable<typeof db>, principalId: string):
     for (const snapshot of items) {
       handled.add(snapshot.id);
       // Writes to a row stay in order: nothing goes ahead of an earlier write to the same row that's stuck.
-      if (stuckRows.has(rowKey(snapshot))) continue;
-      const item = await database.writeQueue.get(snapshot.id); // fresh: settle() may have moved its version
-      if (!item || item.id === undefined || !RETRYABLE.has(item.status)) continue;
-      await database.writeQueue.update(item.id, { status: "syncing" });
+      if (stuckRows.has(rowKey(snapshot)) || held.has(rowKey(snapshot)) || parentKeys(snapshot).some((key) => held.has(key) && !heldEdits.has(key))) continue;
+      // Read fresh (settle() may have moved its version) and claimed in one step, so a delete that cancels an
+      // unsent create either gets in first and there's nothing to send, or sees it as already sending.
+      const item = await database.transaction("rw", database.writeQueue, async () => {
+        const current = await database.writeQueue.get(snapshot.id);
+        if (!current || !RETRYABLE.has(current.status)) return null;
+        await database.writeQueue.update(snapshot.id, { status: "syncing" });
+        return current;
+      });
+      if (!item) continue;
       const outcome = await sendOne(database, item as WriteQueueItem & { id: number });
       if (outcome === "stuck") stuckRows.add(rowKey(item));
+      if (outcome === "held") {
+        held.add(rowKey(item));
+        if (item.op !== "create") heldEdits.add(rowKey(item));
+        serverErrors += 1;
+        if (serverErrors >= MAX_SERVER_ERRORS) return;
+      }
       if (outcome === "error") return;
     }
   }
@@ -389,13 +513,26 @@ export async function resolveConflict(queueItemId: number, resolution: "keep-min
   const serverRow = parseServerRow(item.lastError);
 
   if (resolution === "discard-mine") {
+    // Never made it to the server, so later edits to it have nothing to apply to: they go with it.
+    const neverSaved = item.op === "create";
+    const current = serverRow?._row_version ? serverRow : null;
     await database.transaction("rw", database.table(item.tab), database.writeQueue, async () => {
-      if (serverRow) await database.table(item.tab).put(serverRow);
+      if (neverSaved) {
+        await database.table(item.tab).delete(item.targetId);
+        const sameRow = await database.writeQueue.where("tab").equals(item.tab).filter((other) => other.targetId === item.targetId).toArray();
+        await database.writeQueue.bulkDelete(sameRow.map((other) => other.id).filter((id): id is number => id !== undefined));
+        return;
+      }
+      if (current) {
+        const row = await withQueuedEdits(database, item.tab, [item.targetId], current, queueItemId);
+        if (row) await database.table(item.tab).put(row);
+      }
       await database.writeQueue.delete(queueItemId);
     });
-    if (!serverRow) {
+    if (!current && !neverSaved) {
       const { refreshTabCache } = await import("@/offline/cache");
-      await refreshTabCache(item.tab);
+      // No signal: the next refresh puts the server's copy back.
+      await refreshTabCache(item.tab).catch(() => undefined);
     }
     return;
   }
@@ -410,6 +547,13 @@ export async function resolveConflict(queueItemId: number, resolution: "keep-min
       : {}),
     lastError: undefined,
   });
+  void flushQueue();
+}
+
+/** Sends a refused change again as it is, for when whatever stopped it (a permission, a missing row) has been sorted out. */
+export async function retryBlocked(queueItemId: number): Promise<void> {
+  if (!db) return;
+  await db.writeQueue.update(queueItemId, { status: "pending", lastError: undefined });
   void flushQueue();
 }
 

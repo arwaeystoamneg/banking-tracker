@@ -168,7 +168,11 @@ export function twoWayWinnerBonusPayoutsFromRows(
   rows: { outcome: string; payout: string }[],
   defaults: Record<TwoWayBonusHand, number> = TWO_WAY_WINNER_BONUS_PAYOUTS,
 ): Record<TwoWayBonusHand, number> {
-  const map = { ...defaults };
+  const listed = new Set(rows.filter((row) => payoutMultiple(row.payout) !== null).map((row) => classifyTwoWayBonusHand(row.outcome)));
+  // With the everyday lines in, the room's own table is entered, and a line it doesn't list doesn't pay. A table that's
+  // only partly typed in keeps the usual payouts for the rest, or it would look like a near-100% edge.
+  const complete = (["straight", "trips", "flush", "fullHouse"] as const).every((hand) => listed.has(hand));
+  const map = complete ? (Object.fromEntries(TWO_WAY_BONUS_HANDS.map((hand) => [hand, 0])) as Record<TwoWayBonusHand, number>) : { ...defaults };
   for (const row of rows) {
     const hand = classifyTwoWayBonusHand(row.outcome);
     const multiple = payoutMultiple(row.payout);

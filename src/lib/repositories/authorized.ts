@@ -53,7 +53,7 @@ import {
 import { isSessionOpen, sessionPlayerName } from "@/lib/sessionHelpers";
 import { canMarkPayrollPaid, payrollPeople, sessionEmployee } from "@/lib/payroll";
 import { cardroomYesterday, correctFutureStartDate } from "@/lib/dates";
-import { formatBackerPaid, normalizeBacking, parseBacking, parseBackerPaid, reimbursementPaidWith, settleReimbursementShares } from "@/lib/backing";
+import { formatBackerPaid, normalizeBacking, parseBacking, parseBackerPaid, reimbursementPaidWith, sessionPaidMap, settleReimbursementShares } from "@/lib/backing";
 
 /** The paid check-off (Ray/admin only) and the overtime request/approval. Neither is a normal edit. */
 const PAID_KEYS = ["payroll_paid_at", "payroll_paid_by"];
@@ -117,12 +117,12 @@ function assertVersion(tab: string, id: string, row: { _row_version: number }, e
   if (row._row_version !== expectedVersion) throw new ConflictError(tab, id, row);
 }
 
-/** Stamp owner_id onto a legacy row without letting an admin edit steal it via edited_by/logged_by. */
+/** Stamp owner_id onto a legacy row. It belongs to whoever logged it, even when an admin or the player is the one editing. */
 function claimMissingOwnerId(user: AuthUser, ownerId: string, implicitOwner: string): { owner_id?: string } {
   if (ownerId) return {};
-  if (isConfiguredAccountRole(user.role)) return { owner_id: user.userId };
-  const frozen = implicitOwner.trim();
-  return frozen ? { owner_id: frozen } : {};
+  const original = implicitOwner.trim();
+  if (original && !sameIdentity(original, user)) return { owner_id: original };
+  return isConfiguredAccountRole(user.role) ? { owner_id: user.userId } : {};
 }
 
 /**
@@ -413,7 +413,7 @@ export function createAuthorizedRepositories(
         }
         if ("backer_paid" in patch && !approver) {
           // A backer checks off (or undoes) only their own slip.
-          const before = parseBackerPaid(session.backer_paid);
+          const before = sessionPaidMap(session);
           const after = parseBackerPaid(patch.backer_paid);
           const changed = [...new Set([...before.keys(), ...after.keys()])].filter((key) => before.has(key) !== after.has(key));
           if (changed.length === 0 || changed.some((key) => !sameIdentity(key, user))) {
@@ -441,7 +441,7 @@ export function createAuthorizedRepositories(
           const paying = settles && Boolean(patch.payroll_paid_at);
           // Any slip already paid counts: pay that's partly sent can't change under it.
           const willBePaid = settles ? paying : Boolean(session.payroll_paid_at) || Boolean(session.backer_paid?.trim());
-          const slipping = "backer_paid" in patch && parseBackerPaid(patch.backer_paid).size > parseBackerPaid(session.backer_paid).size;
+          const slipping = "backer_paid" in patch && parseBackerPaid(patch.backer_paid).size > sessionPaidMap(session).size;
           if (slipping && isSessionOpen(session)) throw new InputError("End the session before marking it paid");
           const members = await (repos.payrollMembers.listFresh?.() ?? repos.payrollMembers.list());
           const onPayroll = Boolean(sessionEmployee(session, payrollPeople(team, members)));
@@ -486,7 +486,7 @@ export function createAuthorizedRepositories(
             );
           } else if ("backer_paid" in patch) {
             if (shares.length === 0) throw new InputError("Set who backs this session before paying slips");
-            const before = parseBackerPaid(session.backer_paid);
+            const before = sessionPaidMap(session);
             const asked = parseBackerPaid(patch.backer_paid);
             const next = new Map<string, { name: string; at: string }>();
             for (const share of shares) {
@@ -499,7 +499,7 @@ export function createAuthorizedRepositories(
             if (!allPaid && session.payroll_paid_at) Object.assign(changes, { payroll_paid_at: "", payroll_paid_by: "" });
           } else if ("backing" in patch && session.backer_paid) {
             // A new split keeps the slips of backers still on it; a fully paid session stays paid under it.
-            const before = parseBackerPaid(session.backer_paid);
+            const before = sessionPaidMap(session);
             const next = new Map<string, { name: string; at: string }>();
             for (const share of shares) {
               const key = share.name.toLowerCase();
@@ -507,6 +507,10 @@ export function createAuthorizedRepositories(
               if (at) next.set(key, { name: share.name, at });
             }
             changes.backer_paid = formatBackerPaid(next);
+            // Everyone left in the split has already paid: that's the whole session.
+            if (shares.length > 0 && next.size === shares.length && !session.payroll_paid_at) {
+              Object.assign(changes, { payroll_paid_at: now, payroll_paid_by: user.name });
+            }
           }
           return repos.sessions.update(id, changes, expectedVersion);
         }
@@ -537,6 +541,10 @@ export function createAuthorizedRepositories(
           if (corrected !== date) safePatch = { ...safePatch, date: corrected };
         }
         const candidate = sessionSchema.parse({ ...session, ...safePatch });
+        // Pay a backer has already sent can't change under it (the same rule as pay rates and overtime).
+        if (session.backer_paid?.trim() && !approver && (["date", "time_in", "time_out", "player", "player_id"] as const).some((key) => candidate[key] !== session[key])) {
+          throw new AuthorizationError("Part of this session's pay has been sent; ask Ray or an admin to change its times or player");
+        }
         if (isSessionOpen(session) && !isSessionOpen(candidate)) {
           const roundCount = (await repos.rounds.list()).filter((round) => round.session_id === id).length;
           if (roundCount > 0 && candidate.coverage_pct === null) {
@@ -556,7 +564,7 @@ export function createAuthorizedRepositories(
         const session = await requiredSession(repos, id);
         assertOwnsSession(user, session);
         assertVersion("Sessions", id, session, expectedVersion);
-        if (session.payroll_paid_at && !canMarkPayrollPaid(user)) {
+        if ((session.payroll_paid_at || session.backer_paid?.trim()) && !canMarkPayrollPaid(user)) {
           throw new AuthorizationError("This session has been paid; ask Ray or an admin to delete it");
         }
         const rounds = (await repos.rounds.list()).filter((row) => row.session_id === id);
@@ -684,7 +692,9 @@ export function createAuthorizedRepositories(
           // One backer pays (or un-pays) their own share; a partner, Ray or an admin may mark anyone's.
           if (shares.length === 0) throw new InputError("Set who pays this back before marking shares paid");
           const before = parseBackerPaid(reimbursementPaidWith(item, "__none__", false));
-          const after = parseBackerPaid(patch.backer_paid);
+          // The server's own record of when each share was paid, never the phone's.
+          const stamp = new Date().toISOString();
+          const after = new Map([...parseBackerPaid(patch.backer_paid)].map(([key, entry]) => [key, { name: entry.name, at: before.get(key)?.at || stamp }]));
           const changed = [...new Set([...before.keys(), ...after.keys()])].filter((key) => before.has(key) !== after.has(key));
           const anyone = canSettleReimbursements(user) || canMarkPayrollPaid(user);
           if (!anyone && (changed.length === 0 || changed.some((key) => !sameIdentity(key, user)))) {
@@ -718,6 +728,10 @@ export function createAuthorizedRepositories(
           }
           if (changed) safePatch = { ...safePatch, payee: next.player, payee_id: next.player_id };
         }
+        const amountOrPayee = (["amount", "payee", "payee_id"] as const).some((key) => key in safePatch && safePatch[key] !== item[key]);
+        if (amountOrPayee && item.backer_paid?.trim() && !canMarkPayrollPaid(user)) {
+          throw new AuthorizationError("Part of this has been paid back; ask Ray or an admin to change the amount or who is owed");
+        }
 
         // The split moves who owes, not the amount, so Ray/admin can set it even on a paid reimbursement. Shares
         // already paid by backers still in the split stay paid.
@@ -743,6 +757,9 @@ export function createAuthorizedRepositories(
         const item = await requiredReimbursement(repos, id);
         if (!canEditReimbursement(user, item)) {
           throw new AuthorizationError("Only whoever filed this, the person owed, or an admin can delete it while unpaid");
+        }
+        if (item.backer_paid?.trim() && !canMarkPayrollPaid(user)) {
+          throw new AuthorizationError("Part of this has been paid back; ask Ray or an admin to delete it");
         }
         assertVersion("Reimbursements", id, item, expectedVersion);
         return repos.reimbursements.remove(id, expectedVersion);

@@ -177,7 +177,7 @@ describe("login hardening", () => {
 
   it("limits one address across many usernames", async () => {
     // 30 failures from one address, each against a different username (so no per-username limit is hit).
-    for (let index = 0; index < MAX_FAILURES_PER_ADDRESS; index += 1) recordLoginFailure("addr:any");
+    for (let index = 0; index < MAX_FAILURES_PER_ADDRESS; index += 1) recordLoginFailure("address:addr");
     const login = await authenticateLogin({ mode: "account", username: "fresh-name", passphrase: "x", attemptKey: "addr:fresh-name", addressKey: "addr" });
     expect(login).toEqual({ error: LOGIN_ERROR.rateLimit });
   });

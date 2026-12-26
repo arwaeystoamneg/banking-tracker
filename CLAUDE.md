@@ -220,8 +220,9 @@ trip_key · name · started_on · started_by · started_at · _row_version · fu
 started trips show in the trip pickers. Each trip page has a fund (`TripFund` tab: entry_id · trip · date · kind
 contribution|payout|refund|income|pledge · person · person_id · amount · category · note · recorded_by · recorded_at ·
 _row_version · status). The fund is a unit ledger (`fundLedger` in `src/lib/tripFund.ts`): its value = money in − out + the
-trip's finished session results (gross); a contribution buys units at the value per unit that moment (fund entries come
-before that date's sessions), so ownership % = units share and later joiners don't take earlier wins or losses. A
+trip's finished session results (gross); a contribution buys units at the value per unit that moment (contributions and costs come
+before that date's sessions, refunds after them; anything dated before the first contribution counts right after it;
+a fund emptied to under half a cent has no owners), so ownership % = units share and later joiners don't take earlier wins or losses. A
 contribution into a fund worth ≤ 0 wipes the old owners (they owe the shortfall by share) and restarts at $1/unit.
 Anyone on the team can send in their own contribution (status pending) until Ray/admin confirms it; only Ray/admin record
 anything else. `fund_backs` on: each unpaid session of the trip gets backers = owners' shares when it started (backer names
@@ -309,7 +310,8 @@ connection is the worst failure mode this app has.
   readable offline. `src/sw.ts` saves each app page when it's opened (NetworkFirst, cache `app-pages`, never
   redirects/login/API) so the app opens with no signal; a never-opened page gets `public/offline.html`. The
   login page clears `app-pages` so one account's pages never open for another. (Serwist 9 ignores a top-level
-  `navigateFallback`; offline fallbacks go in `fallbacks`.)
+  `navigateFallback`; offline fallbacks go in `fallbacks`.) Code files of replaced versions are kept in `old-static`, so
+  a page open across a deploy still loads its chunks.
 - Queue writes (round logs, session saves, game edits) in IndexedDB and flush on reconnect.
 - Show sync state explicitly: pending write count and last-synced timestamp. Never silently drop a write.
 - Write queue rules (`src/offline/queue.ts`): one flush at a time across tabs (Web Locks); writes left
@@ -322,7 +324,12 @@ connection is the worst failure mode this app has.
   moves later queued writes to that row's id and records `alias:<tab>:<id>` in Dexie meta (`mergedId`). A 401 (or
   a redirect) is "signed out": the write stays queued as `error`, meta `signedOut` drives a "Sign in" bar —
   never treat it as done or refused. `src/proxy.ts` answers signed-out `/api/*` with 401, never a redirect to
-  /login (fetch would follow it and see 200). `enqueueUpdate` drops fields that didn't change. `src/offline/recent.ts` stops a few-seconds-old server list from hiding or reviving rows this
+  /login (fetch would follow it and see 200). 408/425/429 and 403 `frozen` also wait as `error`. A 5xx holds only that row
+  (and what's filed under it) for the pass, three end it; requests time out after 30s. Refused ("blocked") writes offer
+  Try again, and Discard takes two taps. Edit forms pass the row as it was when typing began (`original`), so only
+  changed fields are sent and a newer value underneath is a conflict. `backer_paid` conflicts merge per backer
+  (`rebaseSlips`). Queue and list requests carry `x-tracker-user`; the server answers 401 if another account is signed in.
+`enqueueUpdate` drops fields that didn't change. `src/offline/recent.ts` stops a few-seconds-old server list from hiding or reviving rows this
   device just saved or deleted. Covered end to end in `src/offline/__tests__/flush.test.ts`.
 - Sheets read quota (~60/min) is shared by the whole team through one service account. List reads share one
   batched read of every tab for 5s per server (`fetchAllTabsRaw`, cleared by any write on that server);
@@ -335,6 +342,8 @@ connection is the worst failure mode this app has.
   changed underneath. An update writes only the cells it changes (plus `_row_version`), so hand edits elsewhere
   in the row survive. Hand edits don't bump `_row_version`, so PATCH bodies carry `baseValues` and
   `assertUnchangedSinceBase` (crudRoute) returns 409 when a patched field changed underneath.
+- Two rows with the same id in a tab: identical copies are updated together; different ones refuse the save
+  (`DuplicateRowError`) until one gets a new id in the sheet. Dates typed as "12/5/2026" are read as ISO.
 - Hand-typed sheet values: session times are normalized to "HH:mm" on read (`normalizeTime`: "7:30 PM" → "19:30"),
   and number cells accept "$15,000". Session length/pay use `sessionSpanMinutes` (real elapsed time in
   America/Los_Angeles, so DST nights count their true hours).

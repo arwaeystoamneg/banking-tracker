@@ -1,7 +1,7 @@
 "use client";
 
 import { parseMoneyInput } from "@/lib/decimal";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Input } from "@/components/ui/Input";
@@ -52,6 +52,7 @@ export function LossForm({ session }: { session?: Session }) {
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
   const [savedId, setSavedId] = useState("");
+  const uploadedPhotos = useRef(new Set<string>());
 
   async function onFiles(list: FileList | null) {
     if (!list || list.length === 0) return;
@@ -104,10 +105,11 @@ export function LossForm({ session }: { session?: Session }) {
     setError("");
     setProgress("Filing report…");
 
-    const lossId = makeId("lossReport");
-    let filed = false;
+    // The report went in but a photo didn't: carry on with that report instead of filing a second one.
+    const lossId = savedId || makeId("lossReport");
+    let filed = Boolean(savedId);
     try {
-      await create(
+      if (!savedId) await create(
         {
           session_id: session?.session_id ?? "",
           casino: canonicalCasino(casino),
@@ -124,6 +126,7 @@ export function LossForm({ session }: { session?: Session }) {
       setSavedId(lossId);
 
       for (let i = 0; i < photos.length; i += 1) {
+        if (uploadedPhotos.current.has(photos[i].id)) continue;
         setProgress(`Uploading photo ${i + 1} of ${photos.length}…`);
         const photo = photos[i];
         const uploaded = await uploadPreparedEvidence(lossId, photo.prepared, photo.name);
@@ -139,13 +142,14 @@ export function LossForm({ session }: { session?: Session }) {
           height: uploaded.height,
           captured_at_exif: "",
         });
+        uploadedPhotos.current.add(photo.id);
       }
 
       router.replace(`/losses/${lossId}`);
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Could not file the report.";
       if (filed) {
-        setError(`${message} The report text was saved — open it to add photos once uploads work.`);
+        setError(`${message} The report text was saved. Tap again to retry the photos.`);
       } else {
         setError(message);
       }

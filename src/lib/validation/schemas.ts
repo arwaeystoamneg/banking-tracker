@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { normalizeTime } from "@/lib/dates";
+import { normalizeDate, normalizeTime } from "@/lib/dates";
 
 /**
  * Every tab carries a trailing, non-authoritative `_row_version` column (bumped on every write) so all
@@ -7,7 +7,7 @@ import { normalizeTime } from "@/lib/dates";
  * column of their own. See lib/repositories/types.ts.
  */
 /** A real calendar date, YYYY-MM-DD, within a sane range. Applied to new input only, never to existing rows. */
-const inputDate = z.string().refine((value) => {
+export const inputDate = z.string().refine((value) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   if (!m) return false;
   const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
@@ -18,6 +18,9 @@ const inputDate = z.string().refine((value) => {
 const inputTime = z.string().regex(/^([01]?\d|2[0-3]):[0-5]\d$/, "Enter a time like 19:30");
 
 const sheetTime = z.preprocess((value) => (typeof value === "string" ? normalizeTime(value) : (value ?? "")), z.string());
+
+/** Hand-typed sheet dates ("10/20/2026") are read as the app's "2026-10-20", since dates sort and compare as text. */
+export const sheetDate = z.preprocess((value) => (typeof value === "string" ? normalizeDate(value) : value), z.string());
 
 const rowVersion = z.object({ _row_version: z.number().int().positive() });
 
@@ -121,7 +124,7 @@ export type OvertimeStatus = (typeof OVERTIME_STATUSES)[number];
 export const sessionSchema = z
   .object({
     session_id: z.string(),
-    date: z.string(),
+    date: sheetDate,
     casino: z.string().default(""),
     buy_in: z.number().nonnegative().default(0),
     buy_out: z.number().nonnegative().nullable().default(null),
@@ -334,7 +337,7 @@ export const autoTripSchema = z
     player_key: z.string(),
     player: z.string().default(""),
     trip: z.string().trim().default(""),
-    since: z.string().default(""),
+    since: sheetDate.default(""),
     updated_by: z.string().default(""),
   })
   .merge(rowVersion);
@@ -342,7 +345,7 @@ export type AutoTrip = z.infer<typeof autoTripSchema>;
 export const autoTripCreateSchema = z.object({
   player: z.string().trim().min(1),
   trip: z.string().trim().min(1),
-  since: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  since: inputDate.optional(),
   updated_by: z.string().default(""),
 });
 export const autoTripPatchSchema = z.object({ trip: z.string().trim().min(1).optional(), since: z.string().optional(), updated_by: z.string().optional() });
@@ -362,7 +365,7 @@ export type LoanKind = (typeof LOAN_KINDS)[number];
 export const loanEntrySchema = z
   .object({
     loan_entry_id: z.string(),
-    date: z.string(),
+    date: sheetDate,
     kind: z
       .preprocess((value) => (typeof value === "string" ? value.trim().toLowerCase() : value), z.enum(LOAN_KINDS))
       .catch("loan"),
@@ -408,7 +411,7 @@ export const reimbursementSchema = z
   .object({
     reimbursement_id: z.string(),
     /** When the money was spent. */
-    date: z.string(),
+    date: sheetDate,
     payee: z.string(),
     /** Account id of the payee when they have a login; blank for someone outside the team. */
     payee_id: z.string().default(""),
@@ -442,7 +445,7 @@ export const reimbursementCreateSchema = reimbursementSchema
 export const reimbursementPatchSchema = reimbursementSchema
   .omit({ reimbursement_id: true, _row_version: true })
   .partial()
-  .extend({ amount: z.number().positive().optional() });
+  .extend({ date: inputDate.optional(), amount: z.number().positive().optional() });
 
 export const LOSS_STATUSES = ["submitted", "in_review", "verified", "disputed", "rejected"] as const;
 export type LossStatus = (typeof LOSS_STATUSES)[number];

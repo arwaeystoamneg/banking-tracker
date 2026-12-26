@@ -1,5 +1,6 @@
 import "server-only";
 
+import { isEvidenceKeyFor } from "@/lib/blob/constants";
 import { isAdmin, type AuthUser } from "@/lib/auth/types";
 import {
   canReviewLossReport,
@@ -133,6 +134,7 @@ export function createLossRepositories(repos: Repositories, user: AuthUser): Los
         if (report.status !== "submitted") {
           throw new AuthorizationError("Evidence cannot be added once a report is under review");
         }
+        if (!isEvidenceKeyFor(data.loss_id, data.blob_key)) throw new InputError("That photo wasn't uploaded for this report");
         return repos.lossEvidence.create(
           { ...data, uploaded_at: new Date().toISOString(), uploaded_by: user.name },
           id,

@@ -1,5 +1,6 @@
 import { d, type Decimal } from "@/lib/decimal";
 import type { Reimbursement } from "@/lib/validation/schemas";
+import { idsByName } from "@/lib/names";
 import { reimbursementSlips } from "@/lib/backing";
 
 /** What's still owed on one reimbursement: its amount less any backer shares already paid. */
@@ -22,13 +23,13 @@ export interface PersonReimbursements {
   paidCount: number;
 }
 
-const personKey = (item: Reimbursement) => item.payee_id.trim() || `name:${item.payee.trim().toLowerCase()}`;
 
 /** Owed and paid totals per person, most owed first. Keyed by account id when known so name edits don't split a person. */
 export function reimbursementsByPerson(items: Reimbursement[]): PersonReimbursements[] {
   const groups = new Map<string, PersonReimbursements>();
+  const idOf = idsByName(items.map((item) => ({ id: item.payee_id, name: item.payee })));
   for (const item of [...items].sort(compareReimbursements)) {
-    const key = personKey(item);
+    const key = item.payee_id.trim().toLowerCase() || idOf(item.payee) || `name:${item.payee.trim().toLowerCase()}`;
     const group = groups.get(key) ?? { name: item.payee.trim() || "Unknown", owedItems: [], owed: d(0), paid: d(0), paidCount: 0 };
     if (item.status === "owed") {
       group.owedItems.push(item);

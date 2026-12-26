@@ -1,7 +1,7 @@
 import "server-only";
 
 import type { z } from "zod";
-import type { CrudRepository } from "@/lib/repositories/types";
+import { ConflictError, NotFoundError, type CrudRepository } from "@/lib/repositories/types";
 import type { Repositories } from "@/lib/repositories/types";
 import type { TeamMember } from "@/lib/auth/types";
 import type { Reimbursement, Session } from "@/lib/validation/schemas";
@@ -129,14 +129,18 @@ export async function listFundEntries(trip?: string): Promise<FundEntry[]> {
   return trip ? rows.filter((row) => tripKey(row.trip) === tripKey(trip)) : rows;
 }
 
-export async function addFundEntry(entry: FundEntryCreate, recordedBy: string, pending = false): Promise<FundEntry> {
-  return (await fundStore()).create({
-    ...entry,
-    category: entry.kind === "payout" ? entry.category || "Other" : "",
-    recorded_by: recordedBy,
-    recorded_at: new Date().toISOString(),
-    status: pending ? "pending" : "",
-  });
+/** `id` is made by the phone, so sending the same entry again after a lost reply returns the saved one, not a second. */
+export async function addFundEntry(entry: FundEntryCreate, recordedBy: string, pending = false, id?: string): Promise<FundEntry> {
+  return (await fundStore()).create(
+    {
+      ...entry,
+      category: entry.kind === "payout" ? entry.category || "Other" : "",
+      recorded_by: recordedBy,
+      recorded_at: new Date().toISOString(),
+      status: pending ? "pending" : "",
+    },
+    id,
+  );
 }
 
 export async function getFundEntry(id: string): Promise<FundEntry | null> {
@@ -226,16 +230,34 @@ function tripBackingOn(trip: string, date: string, record: TripRecord | null, en
   return splits.size === 1 ? [...splits][0] : "";
 }
 
+/** Saves many backer splits, in one write where the store can. A row someone changed meanwhile is skipped, not fatal. */
+async function saveBackings(
+  repo: Repositories["sessions"] | Repositories["reimbursements"],
+  edits: { id: string; patch: { backing: string }; expectedVersion: number }[],
+): Promise<number> {
+  if (repo.updateMany) return edits.length - (await repo.updateMany(edits as never)).skipped.length;
+  let saved = 0;
+  for (const { id, patch, expectedVersion } of edits) {
+    try {
+      await repo.update(id, patch as never, expectedVersion);
+      saved += 1;
+    } catch (error) {
+      if (!(error instanceof ConflictError || error instanceof NotFoundError)) throw error;
+    }
+  }
+  return saved;
+}
+
 /**
  * Brings a trip's backers up to date: when its fund backs it, every unpaid session gets the owners' shares when
  * it started (so pay slips go to them); and every still-owed reimbursement that belongs to the trip gets the
  * trip's split on its date (the owners', or the split its sessions share). Paid sessions and paid
- * reimbursements keep their backers. Returns how many changed.
+ * reimbursements keep their backers. Returns how many changed, and how many changed underneath and were skipped.
  */
-export async function applyFundBacking(trip: string, repos: Repositories, team: TeamMember[]): Promise<{ updated: number; skippedPaid: number; reimbursements: number }> {
+export async function applyFundBacking(trip: string, repos: Repositories, team: TeamMember[]): Promise<{ updated: number; skippedPaid: number; reimbursements: number; missed: number }> {
   const record = await getTripRecord(trip);
   const [entries, sessions, reimbursements] = await Promise.all([listFundEntries(trip), repos.sessions.list(), repos.reimbursements.list()]);
-  let updated = 0;
+  const sessionEdits: { id: string; patch: { backing: string }; expectedVersion: number }[] = [];
   let skippedPaid = 0;
   if (record?.fund_backs) {
     const wanted = fundBackingFor(trip, entries, sessions, team);
@@ -247,22 +269,23 @@ export async function applyFundBacking(trip: string, repos: Repositories, team: 
         continue;
       }
       if (backing === session.backing) continue;
-      await repos.sessions.update(session.session_id, { backing } as never, session._row_version);
-      updated += 1;
+      sessionEdits.push({ id: session.session_id, patch: { backing }, expectedVersion: session._row_version });
     }
   }
+  const updated = await saveBackings(repos.sessions, sessionEdits);
   // Reimbursements read the sessions as they are now (including any backers just set above).
   const current = updated ? await repos.sessions.list() : sessions;
-  let changedReimbursements = 0;
+  const reimbursementEdits: typeof sessionEdits = [];
   for (const item of reimbursements) {
     // A reimbursement someone has already paid part of keeps its split.
     if (item.status !== "owed" || item.backer_paid?.trim() || tripKey(reimbursementTrip(item, current)) !== tripKey(trip)) continue;
     const backing = tripBackingOn(trip, item.date, record, entries, current, team);
     if (!backing || backing === item.backing) continue;
-    await repos.reimbursements.update(item.reimbursement_id, { backing } as never, item._row_version);
-    changedReimbursements += 1;
+    reimbursementEdits.push({ id: item.reimbursement_id, patch: { backing }, expectedVersion: item._row_version });
   }
-  return { updated, skippedPaid, reimbursements: changedReimbursements };
+  const changedReimbursements = await saveBackings(repos.reimbursements, reimbursementEdits);
+  const missed = sessionEdits.length - updated + (reimbursementEdits.length - changedReimbursements);
+  return { updated, skippedPaid, reimbursements: changedReimbursements, missed };
 }
 
 /** The backers a new reimbursement gets from the trip it belongs to, or "" (callers treat any failure as ""). */

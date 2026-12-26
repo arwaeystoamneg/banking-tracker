@@ -141,11 +141,9 @@ export function HarassmentTraining() {
             if ((progress.furthest[playing.id] ?? 0) < slide) save({ ...progress, furthest: { ...progress.furthest, [playing.id]: slide } });
           }}
           onPassed={() => {
-            const latest = readProgress(user.userId);
-            save({ ...latest, done: [...new Set([...latest.done, playing.id])] });
+            save({ ...progress, done: [...new Set([...progress.done, playing.id])] });
           }}
           onClose={() => {
-            setProgress(readProgress(user.userId));
             setPlaying(null);
           }}
         />
