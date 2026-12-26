@@ -5,7 +5,8 @@ import { AuthorizationError, InputError, requireCurrentUser } from "@/lib/auth/s
 import { listTeamMembers } from "@/lib/auth/accounts";
 import type { TeamMember } from "@/lib/auth/types";
 import { canMarkPayrollPaid } from "@/lib/payroll";
-import { fundEntryCreateSchema } from "@/lib/tripFund";
+import { getRepositories } from "@/lib/repositories";
+import { fundEntryCreateSchema, fundLedger, fundSessions, payerSplit, type FundEntry } from "@/lib/tripFund";
 import { addFundEntry, listFundEntries } from "@/lib/tripRecords";
 import { canSeeFunds, refreshFundBackingAfterSave } from "@/lib/api/tripFundAccess";
 
@@ -19,6 +20,20 @@ function fundPerson(entry: { person: string; person_id: string }, team: TeamMemb
   const typed = entry.person.replace(/\s+/g, " ").toLowerCase();
   const member = id ? team.find((person) => person.id === id) : team.find((person) => typed && (person.name.trim().toLowerCase() === typed || person.id === typed));
   return member ? { person: member.name, person_id: member.id } : { person: entry.person, person_id: "" };
+}
+
+type NewEntry = z.output<typeof fundEntryCreateSchema>;
+
+/** A shared cost with its payers under their teammate names, refused if the fund couldn't charge it that day. */
+async function sharedCost(entry: NewEntry, id: string | undefined, team: TeamMember[]): Promise<NewEntry> {
+  const [entries, repos] = await Promise.all([listFundEntries(entry.trip), getRepositories()]);
+  const resolved: NewEntry = { ...entry, person: "", person_id: "", paid_by: payerSplit(entry.paid_by, entries, team) };
+  // Sent again after a lost reply: it's already saved, so there's nothing to check.
+  if (id && entries.some((existing) => existing.entry_id === id)) return resolved;
+  const probe: FundEntry = { ...resolved, entry_id: "__new__", recorded_by: "", recorded_at: new Date().toISOString(), status: "", _row_version: 1 };
+  const { uncounted } = fundLedger([...entries, probe], fundSessions(await repos.sessions.list(), entry.trip));
+  if (uncounted.has(probe.entry_id)) throw new InputError("The fund has to be worth more than this cost on that date, with someone already in it");
+  return resolved;
 }
 
 /** GET ?trip=<name>: that trip's fund ledger. Everyone on the team can see it; demo and pending see nothing. */
@@ -52,7 +67,8 @@ export async function POST(request: NextRequest) {
       throw new AuthorizationError("You can send in your own contribution; Ray or an admin records the rest");
     }
     const saved = [];
-    for (const [index, entry] of parsed.entries()) {
+    for (const [index, sent] of parsed.entries()) {
+      const entry = editor && sent.kind === "shared" ? await sharedCost(sent, ids[index], team) : sent;
       saved.push(
         editor
           ? await addFundEntry({ ...entry, ...fundPerson(entry, team) }, user.name, false, ids[index])

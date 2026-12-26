@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fundEntryCreateSchema, fundLedger, fundRequestText, settleUpRefunds, sharesAsBacking, summarizeFund, type FundEntry, type FundKind } from "@/lib/tripFund";
+import { fundEntryCreateSchema, fundLedger, fundRequestText, payerSplit, settleUpRefunds, sharesAsBacking, summarizeFund, type FundEntry, type FundKind } from "@/lib/tripFund";
 import { withStartedTrips } from "@/lib/trips";
 
 let n = 0;
@@ -18,6 +18,8 @@ function entry(kind: FundKind, amount: number, person = "", extra: Partial<FundE
     recorded_by: "Ray Tang",
     recorded_at: `2026-12-16T00:00:${String(n).padStart(2, "0")}Z`,
     status: "",
+    paid_by: "",
+    reimbursement_id: "",
     _row_version: 1,
     ...extra,
   };
@@ -139,5 +141,79 @@ describe("trip fund", () => {
 
   it("started trips with no sessions are pickable, without duplicates", () => {
     expect(withStartedTrips(["LA Aug"], [{ name: "Trip 1" }, { name: "la aug" }])).toEqual(["Trip 1", "LA Aug"]);
+  });
+
+  describe("a shared cost some owners already paid", () => {
+    const start = () => [
+      entry("contribution", 40000, "Ray", { date: "2026-12-10" }),
+      entry("contribution", 40000, "Shiva", { date: "2026-12-10" }),
+      entry("contribution", 20000, "Carol", { date: "2026-12-22" }),
+    ];
+    const cost = (extra: Partial<FundEntry> = {}) => entry("shared", 1950, "", { date: "2026-12-22", category: "Hotel", paid_by: "Ray:50|Shiva:50", ...extra });
+    const due = (s: ReturnType<typeof summarizeFund>) => Object.fromEntries(s.members.map((m) => [m.name, m.dueBack.toNumber()]));
+
+    it("charges everyone their share and credits whoever paid, without moving cash", () => {
+      const before = summarizeFund(start());
+      const s = summarizeFund([...start(), cost()]);
+      expect(s.balance.toNumber()).toBe(100000);
+      expect(s.totalOut.toNumber()).toBe(0);
+      // Carol owns 20%, so 20% of 1950.
+      expect(due(s).Carol).toBeCloseTo(due(before).Carol - 390, 6);
+      expect(due(s).Ray).toBeCloseTo(due(before).Ray + 195, 6);
+      expect(due(s).Shiva).toBeCloseTo(due(before).Shiva + 195, 6);
+      expect(s.members.find((m) => m.name === "Carol")!.gain.toNumber()).toBeCloseTo(-390, 6);
+      expect(s.members.find((m) => m.name === "Ray")!.gain.toNumber()).toBeCloseTo(-780, 6);
+      expect(settleUpRefunds(s).reduce((sum, r) => sum + r.amount.toNumber(), 0)).toBeCloseTo(100000, 6);
+    });
+
+    it("dated before someone joined, it isn't charged to them", () => {
+      const s = summarizeFund([...start(), cost({ date: "2026-12-15" })]);
+      expect(due(s)).toEqual({ Ray: 40000, Shiva: 40000, Carol: 20000 });
+    });
+
+    it("sharing again with another newcomer charges only what everyone bore before", () => {
+      const entries = [...start(), cost({ entry_id: "first", reimbursement_id: "r1" })];
+      const { charged } = fundLedger(entries);
+      const paid_by = sharesAsBacking(charged.get("first")!);
+      expect(paid_by).toBe("Ray:40|Shiva:40|Carol:20");
+      const joined = [...entries, entry("contribution", 100000, "Dan", { date: "2026-12-23" })];
+      const s = summarizeFund([...joined, cost({ date: "2026-12-23", paid_by, reimbursement_id: "r1" })]);
+      expect(due(s).Dan).toBeCloseTo(100000 - 975, 6);
+      // Everyone ends up having borne it by their share now, and it's one cost, not two.
+      expect(s.byCategory.map((c) => c.amount.toNumber())).toEqual([1950]);
+      expect(s.members.reduce((sum, m) => sum + m.gain.toNumber(), 0)).toBeCloseTo(-1950, 6);
+      expect(s.members.find((m) => m.name === "Carol")!.gain.toNumber()).toBeCloseTo(-(due(summarizeFund(joined)).Carol / 200000) * 1950, 6);
+    });
+
+    it("a cost bigger than the fund, or with nobody in, changes nothing and is flagged", () => {
+      const small = [entry("contribution", 100, "Ray", { date: "2026-12-10" }), cost({ entry_id: "big" })];
+      const { summary, uncounted } = fundLedger(small);
+      expect(uncounted.has("big")).toBe(true);
+      expect(summary.balance.toNumber()).toBe(100);
+      expect(fundLedger([cost({ entry_id: "empty" })]).uncounted.has("empty")).toBe(true);
+    });
+
+    it("recorded after a refund and a new contribution the same day, it counts that contribution", () => {
+      const entries = [...start().slice(0, 2), entry("refund", 1000, "Ray", { date: "2026-12-22" }), entry("contribution", 20000, "Carol", { date: "2026-12-22" })];
+      const s = summarizeFund([...entries, cost()]);
+      expect(s.members.find((m) => m.name === "Carol")!.gain.toNumber()).toBeLessThan(-300);
+    });
+
+    it("a payer is the fund member they already are, however the backer name is spelled", () => {
+      const entries = [entry("contribution", 1000, "Ray Tang", { person_id: "ray" }), entry("contribution", 1000, "Shiva")];
+      const team = [{ id: "ray", name: "Ray" }];
+      const paid_by = payerSplit("Ray:60|Outside:40", entries, team);
+      expect(paid_by).toBe("Ray Tang:60|Outside:40");
+      const s = summarizeFund([...entries, entry("shared", 100, "", { paid_by })]);
+      expect(s.members.map((m) => m.name).sort()).toEqual(["Outside", "Ray Tang", "Shiva"]);
+      expect(s.members.find((m) => m.name === "Outside")!.dueBack.toNumber()).toBeCloseTo(40, 6);
+    });
+
+    it("needs payers that add up to 100%", () => {
+      const base = { trip: "Trip 1", date: "2026-12-16", amount: 10, kind: "shared" };
+      expect(fundEntryCreateSchema.safeParse(base).success).toBe(false);
+      expect(fundEntryCreateSchema.safeParse({ ...base, paid_by: "Ray:50" }).success).toBe(false);
+      expect(fundEntryCreateSchema.safeParse({ ...base, paid_by: "Ray:50|Shiva:50" }).success).toBe(true);
+    });
   });
 });

@@ -15,7 +15,7 @@ vi.mock("server-only", () => ({}));
 let n = 0;
 const fund = (kind: FundKind, amount: number, person: string, date: string, extra: Partial<FundEntry> = {}): FundEntry => ({
   entry_id: `tf_${(n += 1)}`, trip: "T", date, kind, person, person_id: person.toLowerCase(), amount, category: "", note: "",
-  recorded_by: "", recorded_at: `2026-12-01T00:00:${String(n).padStart(2, "0")}Z`, status: "", _row_version: 1, ...extra,
+  recorded_by: "", recorded_at: `2026-12-01T00:00:${String(n).padStart(2, "0")}Z`, status: "", paid_by: "", reimbursement_id: "", _row_version: 1, ...extra,
 });
 const played = (id: string, date: string, result: number | null) => ({ session_id: id, date, time_in: "19:00", result }) as never;
 const pct = (shares: { name: string; pct: number }[]) => Object.fromEntries(shares.map((share) => [share.name, Math.round(share.pct * 100) / 100]));

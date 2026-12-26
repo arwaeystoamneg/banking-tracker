@@ -5,9 +5,8 @@ import { ConflictError, NotFoundError, type CrudRepository } from "@/lib/reposit
 import type { Repositories } from "@/lib/repositories/types";
 import type { TeamMember } from "@/lib/auth/types";
 import type { Reimbursement, Session } from "@/lib/validation/schemas";
-import { normalizePersonKey, canonicalPerson } from "@/lib/names";
-import { sessionPlayerName } from "@/lib/sessionHelpers";
-import { parseBacking } from "@/lib/backing";
+import { reimbursementTrip } from "@/lib/reimbursementTrip";
+import { normalizeBacking, parseBacking } from "@/lib/backing";
 import {
   fundEntrySchema,
   fundLedger,
@@ -134,7 +133,12 @@ export async function addFundEntry(entry: FundEntryCreate, recordedBy: string, p
   return (await fundStore()).create(
     {
       ...entry,
-      category: entry.kind === "payout" ? entry.category || "Other" : "",
+      person: entry.person ?? "",
+      person_id: entry.person_id ?? "",
+      note: entry.note ?? "",
+      category: entry.kind === "payout" || entry.kind === "shared" ? entry.category || "Other" : "",
+      paid_by: entry.kind === "shared" ? normalizeBacking(entry.paid_by ?? "") : "",
+      reimbursement_id: entry.kind === "shared" ? (entry.reimbursement_id ?? "") : "",
       recorded_by: recordedBy,
       recorded_at: new Date().toISOString(),
       status: pending ? "pending" : "",
@@ -190,33 +194,6 @@ export function fundBackingFor(
 /** True when a session has any pay slip paid; its backers then stay as they are. */
 function anySlipPaid(session: Session): boolean {
   return Boolean(session.payroll_paid_at || session.backer_paid?.trim());
-}
-
-const personKeyOf = (name: string) => normalizePersonKey(canonicalPerson(name));
-
-/**
- * Which trip a reimbursement belongs to: the trip of the session it was filed against, or else the trip the
- * payee was on that day (a trip of theirs whose sessions span the date). "" when it belongs to none.
- */
-export function reimbursementTrip(item: Pick<Reimbursement, "session_id" | "payee" | "payee_id" | "date">, sessions: Session[]): string {
-  if (item.session_id) {
-    const linked = sessions.find((session) => session.session_id === item.session_id);
-    return (linked?.trip ?? "").trim();
-  }
-  const payee = personKeyOf(item.payee);
-  const spans = new Map<string, { name: string; first: string; last: string }>();
-  for (const session of sessions) {
-    const trip = (session.trip ?? "").trim();
-    if (!trip) continue;
-    const mine = item.payee_id && session.player_id ? session.player_id === item.payee_id : personKeyOf(sessionPlayerName(session)) === payee;
-    if (!mine) continue;
-    const span = spans.get(tripKey(trip)) ?? { name: trip, first: session.date, last: session.date };
-    if (session.date < span.first) span.first = session.date;
-    if (session.date > span.last) span.last = session.date;
-    spans.set(tripKey(trip), span);
-  }
-  const hit = [...spans.values()].filter((span) => item.date >= span.first && item.date <= span.last);
-  return hit.length === 1 ? hit[0].name : "";
 }
 
 /** The trip's backer split on a date: the fund's owners if it backs the trip and has any, else the split all its sessions share. */

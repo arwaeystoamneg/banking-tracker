@@ -380,6 +380,8 @@ export const TRIP_FUND_TAB: TabConfig = {
     "recorded_at",
     "_row_version",
     "status",
+    "paid_by",
+    "reimbursement_id",
   ],
   numberFields: ["amount", "_row_version"],
   nullableNumberFields: [],

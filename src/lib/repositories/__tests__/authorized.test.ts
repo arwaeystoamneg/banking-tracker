@@ -308,7 +308,7 @@ describe("reimbursements", () => {
       setTripStoresForTests({ trips: memoryRepo(trips, "trip_key") as never, fund: memoryRepo(fund, "entry_id") as never });
     const fundRow = (person: string, person_id: string, amount: number): FundEntry => ({
       entry_id: `tf_${person_id}`, trip: "Vegas", date: "2026-10-17", kind: "contribution", person, person_id, amount,
-      category: "", note: "", recorded_by: "Ray", recorded_at: `2026-10-17T00:00:0${amount % 7}Z`, status: "", _row_version: 1,
+      category: "", note: "", recorded_by: "Ray", recorded_at: `2026-10-17T00:00:0${amount % 7}Z`, status: "", paid_by: "", reimbursement_id: "", _row_version: 1,
     });
 
     it("a reimbursement filed during the payee's trip takes the trip's split; outside it stays unassigned", async () => {

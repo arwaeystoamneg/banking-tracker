@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { SharedCostForm, usePaidCosts } from "@/components/trips/SharedCostForm";
 import { Chip } from "@/components/ui/Chip";
 import { Input } from "@/components/ui/Input";
 import { PersonPicker, type PickedPerson } from "@/components/ui/PersonPicker";
@@ -11,22 +12,24 @@ import { useSessions } from "@/hooks/useSessions";
 import { sameIdentity } from "@/lib/auth/permissions";
 import { canMarkPayrollPaid } from "@/lib/payroll";
 import { formatMoney, parseMoneyInput } from "@/lib/decimal";
+import { describeBacking } from "@/lib/backing";
 import { formatDateForDisplay, todayDateString } from "@/lib/dates";
 import {
   FUND_CATEGORIES,
   FUND_KIND_LABELS,
+  fundLedger,
   fundRequestText,
   fundSessions,
   settleUpRefunds,
-  summarizeFund,
   type FundEntry,
   type FundKind,
 } from "@/lib/tripFund";
 
-const RECORD_KINDS: FundKind[] = ["contribution", "payout", "pledge", "refund", "income"];
+const RECORD_KINDS: FundKind[] = ["contribution", "payout", "shared", "pledge", "refund", "income"];
 const KIND_HINTS: Record<FundKind, string> = {
   contribution: "Someone sent money into the fund.",
   payout: "The fund paid for something. Pick who got it if it went to a person.",
+  shared: "Some of you already paid for this (like housing). Everyone in the fund gets charged their share, and whoever paid gets credited.",
   pledge: "How much you're asking this person to put in. It isn't money yet; they show as owing until they send it.",
   refund: "Money handed back to someone who put in.",
   income: "Money in that isn't anyone's stake, like winnings or a rebate. It's shared by what each person put in.",
@@ -45,7 +48,9 @@ export function TripFund({ trip }: { trip: string }) {
   const { startedTrips, setFundBacks } = useStartedTrips();
   const record = startedTrips.find((candidate) => candidate.name.toLowerCase() === trip.toLowerCase());
   const tripSessions = useMemo(() => fundSessions(sessions, trip), [sessions, trip]);
-  const summary = useMemo(() => summarizeFund(entries, tripSessions), [entries, tripSessions]);
+  const { summary, uncounted } = useMemo(() => fundLedger(entries, tripSessions), [entries, tripSessions]);
+  const paidCosts = usePaidCosts(trip, entries);
+  const toShare = paidCosts.find((cost) => cost.missing.length > 0);
   const history = useMemo(
     () =>
       entries
@@ -54,6 +59,7 @@ export function TripFund({ trip }: { trip: string }) {
     [entries],
   );
   const [recording, setRecording] = useState(false);
+  const [startKind, setStartKind] = useState<FundKind>("contribution");
   const [copied, setCopied] = useState("");
   const [confirmSettle, setConfirmSettle] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -131,7 +137,7 @@ export function TripFund({ trip }: { trip: string }) {
           </p>
         </div>
         {!recording ? (
-          <Button className="h-10 shrink-0 px-4 text-sm" onClick={() => setRecording(true)}>
+          <Button className="h-10 shrink-0 px-4 text-sm" onClick={() => { setStartKind("contribution"); setRecording(true); }}>
             {canEdit ? "+ Record" : "+ I put in"}
           </Button>
         ) : null}
@@ -142,10 +148,22 @@ export function TripFund({ trip }: { trip: string }) {
 
       {recording ? (
         canEdit ? (
-          <RecordForm trip={trip} onAdd={(list) => add(list).then((result) => setBackingNote(result.backing.some((b) => b.failed || b.missed) ? describe(result.backing.find((b) => b.failed || b.missed)) : ""))} onClose={() => setRecording(false)} />
+          <RecordForm trip={trip} entries={entries} startKind={startKind} onAdd={(list) => add(list).then((result) => setBackingNote(result.backing.some((b) => b.failed || b.missed) ? describe(result.backing.find((b) => b.failed || b.missed)) : ""))} onClose={() => setRecording(false)} />
         ) : (
           <SelfContributionForm trip={trip} onAdd={(list) => add(list).then(() => undefined)} onClose={() => setRecording(false)} />
         )
+      ) : null}
+
+      {canEdit && !recording && toShare ? (
+        <div className="flex items-center justify-between gap-3 rounded-xl bg-surface-inset p-3">
+          <p className="min-w-0 text-xs text-muted">
+            {toShare.missing.join(" and ")} {toShare.missing.length === 1 ? "hasn't" : "haven't"} shared a cost already paid:{" "}
+            <span className="num text-foreground">{formatMoney(toShare.item.amount)}</span> {toShare.item.reason}
+          </p>
+          <Button variant="secondary" className="h-10 shrink-0 px-3 text-xs" onClick={() => { setStartKind("shared"); setRecording(true); }}>
+            Share a cost
+          </Button>
+        </div>
       ) : null}
 
       {summary.pending.length > 0 ? (
@@ -199,6 +217,7 @@ export function TripFund({ trip }: { trip: string }) {
                   <p className="text-xs text-muted">
                     <span className="num">{formatMoney(m.contributed)}</span> in
                     {m.refunded.greaterThan(0) ? <span className="num"> · {formatMoney(m.refunded)} back</span> : null}
+                    {m.covered.greaterThan(0) ? <span className="num"> · {formatMoney(m.covered)} of shared costs paid</span> : null}
                     {m.pledged.greaterThan(0) ? <span className="num"> · asked {formatMoney(m.pledged)}</span> : null}
                   </p>
                 </div>
@@ -290,7 +309,7 @@ export function TripFund({ trip }: { trip: string }) {
       ) : null}
       {actionError ? <p className="text-xs text-red-400">{actionError}</p> : null}
 
-      {history.length > 0 ? <History entries={history} canEdit={canEdit} onRemove={(entry) => remove(entry).then(() => undefined)} /> : null}
+      {history.length > 0 ? <History entries={history} uncounted={uncounted} canEdit={canEdit} onRemove={(entry) => remove(entry).then(() => undefined)} /> : null}
     </section>
   );
 }
@@ -352,7 +371,7 @@ function SelfContributionForm({
   );
 }
 
-function History({ entries, canEdit, onRemove }: { entries: FundEntry[]; canEdit: boolean; onRemove: (entry: FundEntry) => Promise<void> }) {
+function History({ entries, uncounted, canEdit, onRemove }: { entries: FundEntry[]; uncounted: Set<string>; canEdit: boolean; onRemove: (entry: FundEntry) => Promise<void> }) {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState("");
   const [error, setError] = useState("");
@@ -378,8 +397,8 @@ function History({ entries, canEdit, onRemove }: { entries: FundEntry[]; canEdit
       <div className="divide-y divide-border">
         {shown.map((entry) => {
           const out = entry.kind === "payout" || entry.kind === "refund";
-          const tone = entry.kind === "pledge" ? "text-muted-strong" : out ? "text-red-400" : "text-emerald-400";
-          const sign = entry.kind === "pledge" ? "" : out ? "−" : "+";
+          const tone = entry.kind === "pledge" || entry.kind === "shared" ? "text-muted-strong" : out ? "text-red-400" : "text-emerald-400";
+          const sign = entry.kind === "pledge" || entry.kind === "shared" ? "" : out ? "−" : "+";
           return (
             <div key={entry.entry_id} className="flex items-center justify-between gap-3 py-2">
               <div className="min-w-0">
@@ -390,8 +409,12 @@ function History({ entries, canEdit, onRemove }: { entries: FundEntry[]; canEdit
                 </p>
                 <p className="truncate text-xs text-muted">
                   <span className="num">{formatDateForDisplay(entry.date)}</span>
+                  {entry.kind === "shared" ? ` · paid by ${describeBacking(entry.paid_by)}` : ""}
                   {entry.note ? ` · ${entry.note}` : ""}
                 </p>
+                {uncounted.has(entry.entry_id) ? (
+                  <p className="text-xs text-amber-400">Not counted: the fund was worth less than this that day.</p>
+                ) : null}
               </div>
               <div className="flex shrink-0 items-center gap-2">
                 <p className={`num text-sm font-semibold ${tone}`}>
@@ -425,16 +448,20 @@ function History({ entries, canEdit, onRemove }: { entries: FundEntry[]; canEdit
 
 function RecordForm({
   trip,
+  entries,
+  startKind,
   onAdd,
   onClose,
 }: {
   trip: string;
+  entries: FundEntry[];
+  startKind: FundKind;
   onAdd: (entries: Parameters<ReturnType<typeof useTripFund>["add"]>[0]) => Promise<void>;
   onClose: () => void;
 }) {
   const user = useCurrentUser();
   const team = useTeam();
-  const [kind, setKind] = useState<FundKind>("contribution");
+  const [kind, setKind] = useState<FundKind>(startKind);
   const [person, setPerson] = useState<PickedPerson>(NOBODY);
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState<string>("Hotel");
@@ -475,8 +502,8 @@ function RecordForm({
     }
   }
 
-  return (
-    <form onSubmit={save} className="space-y-3 rounded-xl border border-border bg-surface-inset p-3">
+  const choice = (
+    <>
       <div className="flex flex-wrap gap-2">
         {RECORD_KINDS.map((option) => (
           <Chip key={option} active={kind === option} onClick={() => setKind(option)}>
@@ -485,6 +512,20 @@ function RecordForm({
         ))}
       </div>
       <p className="text-xs text-muted">{KIND_HINTS[kind]}</p>
+    </>
+  );
+  if (kind === "shared") {
+    return (
+      <div className="space-y-3 rounded-xl border border-border bg-surface-inset p-3">
+        {choice}
+        <SharedCostForm trip={trip} entries={entries} onAdd={onAdd} onClose={onClose} />
+      </div>
+    );
+  }
+
+  return (
+    <form onSubmit={save} className="space-y-3 rounded-xl border border-border bg-surface-inset p-3">
+      {choice}
 
       <PersonPicker
         label={kind === "payout" ? "Paid to (optional)" : kind === "income" ? "From (optional)" : kind === "refund" ? "Returned to" : kind === "pledge" ? "Asking" : "Who put it in"}
