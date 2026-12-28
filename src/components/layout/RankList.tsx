@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 export interface RankedPerson {
@@ -67,6 +68,7 @@ function Segment<T extends string>({
 
 /** Ray only: every account's rank — partner or employee, and member, admin or frozen. */
 export function RankList() {
+  const router = useRouter();
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -89,10 +91,15 @@ export function RankList() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: person.id, ...patch }),
       });
-      if (!response.ok) throw new Error(`Couldn't save (${response.status})`);
+      if (!response.ok) throw new Error(((await response.json().catch(() => null)) as { message?: string } | null)?.message ?? `Couldn't save (${response.status})`);
       queryClient.setQueryData<RankedPerson[]>(["ranks"], (current = []) =>
         current.map((row) => (row.id === person.id ? { ...row, ...patch, ...(patch.role === "backer" ? { admin: false } : {}) } : row)),
       );
+      if (patch.role) {
+        // The page's team list and the fee cards follow the new role.
+        router.refresh();
+        for (const key of ["backer-fees", "investments"]) void queryClient.invalidateQueries({ queryKey: [key] });
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {

@@ -141,16 +141,17 @@ export function investmentsOf(person: { id: string; name: string; aliases?: stri
     for (const slip of slips) for (const part of slip.toHouse) if (isMe(part.name)) feeIncome = feeIncome.plus(part.amount);
 
     const shares = parseBacking(session.backing);
-    const share = backingProblem(shares) ? undefined : shares.find((candidate) => isMe(candidate.name));
-    if (!share) continue;
+    // More than one when a session was split between someone's own name and a ghost that later became theirs.
+    const held = backingProblem(shares) ? [] : shares.filter((candidate) => isMe(candidate.name));
+    if (held.length === 0) continue;
     const full = open ? null : d(session.buy_out!).minus(session.buy_in);
-    const mine = full === null ? null : splitAmount(full, shares).get(share.name)!;
-    const slip = slips.find((candidate) => candidate.name === share.name);
+    const pieces = full === null ? null : splitAmount(full, shares);
+    const mine = pieces && held.reduce((sum, share) => sum.plus(pieces.get(share.name) ?? 0), zero);
+    const mySlips = slips.filter((candidate) => held.some((share) => share.name === candidate.name));
+    const cost = mySlips.reduce((sum, slip) => sum.plus(slip.amount), zero);
     if (mine && !fundTrips.has(tripKey(sessionTrip(session)))) result = result.plus(mine);
-    if (slip) {
-      sessionCosts = sessionCosts.plus(slip.amount);
-      if (!slip.paidAt) owes = owes.plus(slip.amount);
-    }
+    sessionCosts = sessionCosts.plus(cost);
+    for (const slip of mySlips) if (!slip.paidAt) owes = owes.plus(slip.amount);
     stakes.push({
       session_id: session.session_id,
       date: session.date,
@@ -160,13 +161,13 @@ export function investmentsOf(person: { id: string; name: string; aliases?: stri
       casino: session.casino,
       player: sessionPlayerName(session),
       open,
-      pct: share.pct,
+      pct: cents(held.reduce((sum, share) => sum.plus(share.pct), zero)),
       result: full === null ? null : cents(full),
       mine: mine === null ? null : cents(mine),
       buyIn: session.buy_in,
       hours: open || hours === null ? null : hours.toNumber(),
-      cost: slip ? cents(slip.amount) : 0,
-      costPaid: slip ? Boolean(slip.paidAt) : true,
+      cost: cents(cost),
+      costPaid: mySlips.every((slip) => Boolean(slip.paidAt)),
     });
   }
   for (const item of reimbursements) {

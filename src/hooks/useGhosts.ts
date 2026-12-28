@@ -37,6 +37,7 @@ export function useGhosts() {
   return {
     ghosts,
     people,
+    ready: !enabled || rows !== undefined,
     missing: enabled && !rows && query.isError,
     addGhost: (name: string) => send("POST", "", { name }),
     assign: (ghostId: string, accountId: string) => send("PATCH", ghostId, { account_id: accountId }),

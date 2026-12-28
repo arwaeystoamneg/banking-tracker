@@ -6,6 +6,7 @@ import { canApproveAccounts, canManageAdmins } from "@/lib/auth/permissions";
 import { reservedIdentities } from "@/lib/auth/accounts";
 import { decideRegisteredAccount, findRegisteredAccount, RegistrationError, toAccountRequest } from "@/lib/auth/registered";
 import { assignableGhost, assignGhost, listGhosts } from "@/lib/ghostStore";
+import { refreshPersonsTrips } from "@/lib/api/tripFundAccess";
 import { syncFeeWithRole } from "@/lib/backerFeeStore";
 import { NotFoundError } from "@/lib/repositories/types";
 
@@ -35,9 +36,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       // Checked before letting them in. People are matched by name, so a sign-up sharing a ghost's name would get its
       // portfolio without anyone deciding that.
       const account = await findRegisteredAccount(id);
-      const namesake = (await listGhosts()).find((ghost) => ghost.name.toLowerCase() === account?.name.trim().toLowerCase() && ghost.linked_id !== id.trim().toLowerCase());
+      // Their username counts too: stakes are matched by either.
+      const known = [account?.name, id].map((value) => value?.trim().toLowerCase());
+      const namesake = (await listGhosts()).find((ghost) => known.includes(ghost.name.toLowerCase()) && ghost.linked_id !== id.trim().toLowerCase());
       if (namesake && !(decision === "approve_backer" && namesake.ghost_id === ghost_id)) {
-        throw new InputError(`There's a ghost backer called ${namesake.name}. Approve them as a backer with that portfolio, or decline and have them sign up under another name.`);
+        throw new InputError(`There's a ghost backer called ${namesake.name}. Approve them as a backer with that portfolio, or decline and have them sign up under another name and username.`);
       }
       if (ghost_id) await assignableGhost(ghost_id, id.trim().toLowerCase());
     }
@@ -50,8 +53,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       reservedIdentities(),
     );
     if (!updated) throw new NotFoundError("Accounts", id);
-    if (decision === "approve_backer" && ghost_id) await assignGhost(ghost_id, updated.account_id, user.name);
-    if (decision === "approve_backer") await syncFeeWithRole({ id: updated.account_id, name: updated.name }, true, user.name);
+    if (decision !== "decline") {
+      // The fee before the ghost: if handing it over fails they're a backer with the default fee, and it can be assigned
+      // from Investments. Someone let back in as a partner or employee loses the fee they had.
+      await syncFeeWithRole({ id: updated.account_id, name: updated.name }, decision === "approve_backer", user.name);
+      if (ghost_id && decision === "approve_backer") {
+        await assignGhost(ghost_id, updated.account_id, user.name);
+        await refreshPersonsTrips(updated.account_id, user);
+      }
+    }
     return NextResponse.json(toAccountRequest(updated));
   } catch (err) {
     if (err instanceof RegistrationError) return apiError(new InputError("Someone else already has that name"));

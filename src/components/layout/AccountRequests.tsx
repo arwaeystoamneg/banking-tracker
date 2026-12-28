@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { useGhosts } from "@/hooks/useGhosts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -19,6 +20,7 @@ type Decision = "approve" | "approve_employee" | "approve_backer" | "decline";
  * Renders nothing when nobody is waiting (or when offline), so it never gets in the way of logging.
  */
 export function AccountRequests() {
+  const router = useRouter();
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -51,7 +53,11 @@ export function AccountRequests() {
         body: JSON.stringify({ decision, ...(ghostId ? { ghost_id: ghostId } : {}) }),
       });
       if (!response.ok) throw new Error(((await response.json().catch(() => null)) as { message?: string } | null)?.message ?? `Couldn't save (${response.status})`);
-      if (ghostId) await Promise.all([queryClient.invalidateQueries({ queryKey: ["ghost-backers"] }), queryClient.invalidateQueries({ queryKey: ["investments"] })]);
+      if (decision !== "decline") {
+        // The page's team list includes them now.
+        router.refresh();
+        for (const key of ["ghost-backers", "backer-fees", "investments"]) void queryClient.invalidateQueries({ queryKey: [key] });
+      }
       queryClient.setQueryData<AccountRequest[]>(["account-requests"], (current = []) =>
         current.filter((account) => account.id !== id),
       );

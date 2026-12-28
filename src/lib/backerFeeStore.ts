@@ -1,7 +1,9 @@
 import "server-only";
 
 import type { CrudRepository } from "@/lib/repositories/types";
-import { backerFeeSchema, DEFAULT_BACKER_FEE, feesOf, type BackerFee, type BackerFeeInput } from "@/lib/backerFees";
+import { InputError } from "@/lib/auth/session";
+import { formatDateForDisplay } from "@/lib/dates";
+import { backerFeeSchema, DEFAULT_BACKER_FEE, feesOf, paidThrough, type BackerFee, type BackerFeeInput } from "@/lib/backerFees";
 import { listGhosts } from "@/lib/ghostStore";
 import { personKeyOf, withGhostNames, type Person } from "@/lib/ghosts";
 import { cardroomToday } from "@/lib/dates";
@@ -45,6 +47,35 @@ export async function listBackerFees(): Promise<BackerFee[]> {
   return (await store()).list();
 }
 
+/** The last session date someone has paid for, under any of their names. */
+async function lastPaidDate(name: string, people: Person[]): Promise<string> {
+  const keyOf = personKeyOf(people);
+  const key = keyOf(name);
+  const { getRepositories } = await import("@/lib/repositories");
+  return paidThrough(await (await getRepositories()).sessions.list(), (candidate) => keyOf(candidate) === key);
+}
+
+const dayAfter = (date: string) => new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+
+/** Refuses a fee date that would change sessions someone has already paid for. */
+export async function assertFeeKeepsPaid(input: BackerFeeInput, people: Person[]): Promise<void> {
+  const last = await lastPaidDate(input.person_id || input.person, people);
+  if (last && input.from_date <= last) throw new InputError(`${input.person} has already paid for sessions up to ${formatDateForDisplay(last)}. Pick a later date so what they paid stays the same.`);
+}
+
+/** Puts a backer without an account on the default fee, unless they already have one. */
+export async function startGhostFee(name: string, setBy: string): Promise<void> {
+  if ((await listBackerFees()).some((row) => row.person.toLowerCase() === name.toLowerCase())) return;
+  const last = await lastPaidDate(name, []);
+  await setBackerFee({ person_id: "", person: name, from_date: last ? dayAfter(last) : "", fee_per_hour: DEFAULT_BACKER_FEE }, setBy);
+}
+
+/** Clears the fee of a ghost that was removed, so it isn't listed (or picked up again) without them. */
+export async function removeGhostFees(name: string): Promise<void> {
+  const repo = await store();
+  for (const row of await (repo.listFresh ?? repo.list)()) if (!row.person_id && row.person.toLowerCase() === name.toLowerCase()) await repo.remove(row.fee_id, row._row_version);
+}
+
 /** Sets someone's fee from a date on. The same person and date twice updates that row. */
 export async function setBackerFee(input: BackerFeeInput, setBy: string, people: Person[] = []): Promise<BackerFee> {
   const repo = await store();
@@ -59,17 +90,21 @@ export async function setBackerFee(input: BackerFeeInput, setBy: string, people:
 
 /**
  * Keeps the fee in step with the role: a new backer starts on the default fee (for everything, if they never had one),
- * and someone who stops being a backer pays their share like any owner from today.
+ * and someone who stops being a backer pays their share like any owner from today. True if it changed.
  */
-export async function syncFeeWithRole(person: { id: string; name: string }, isBacker: boolean, setBy: string): Promise<void> {
+export async function syncFeeWithRole(person: { id: string; name: string }, isBacker: boolean, setBy: string): Promise<boolean> {
   const [rows, ghosts] = await Promise.all([listBackerFees(), listGhosts()]);
   const people = withGhostNames([person], ghosts);
   const keyOf = personKeyOf(people);
   const today = cardroomToday();
   const fee = feesOf(rows, people)(person.id, today);
-  if (isBacker === Boolean(fee)) return;
+  if (isBacker === Boolean(fee)) return false;
   const known = rows.some((row) => [row.person_id, row.person].some((value) => value && keyOf(value) === person.id.toLowerCase()));
-  await setBackerFee({ person_id: person.id, person: person.name, from_date: known ? today : "", fee_per_hour: isBacker ? DEFAULT_BACKER_FEE : null }, setBy, people);
+  // Never over sessions they've already paid for: those keep what they cost then.
+  const last = await lastPaidDate(person.id, people);
+  const start = known ? today : "";
+  await setBackerFee({ person_id: person.id, person: person.name, from_date: last && start <= last ? dayAfter(last) : start, fee_per_hour: isBacker ? DEFAULT_BACKER_FEE : null }, setBy, people);
+  return true;
 }
 
 /** When a ghost with its own fee goes to an account, that history replaces the default the account was given. */

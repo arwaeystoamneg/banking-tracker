@@ -19,7 +19,7 @@ export function TripBackingControl({ sessions }: { sessions: Session[] }) {
   const user = useCurrentUser();
   const { update: updateSession } = useSessions();
   const { reimbursements, update: updateReimbursement } = useReimbursements();
-  const { feeOf } = useBackerFees();
+  const { feeOf, ready: feesReady } = useBackerFees();
   const [message, setMessage] = useState("");
   if (!canMarkPayrollPaid(user) || sessions.length === 0) return null;
 
@@ -33,6 +33,7 @@ export function TripBackingControl({ sessions }: { sessions: Session[] }) {
 
   async function apply(backing: string) {
     setMessage("");
+    if (linked.length && !feesReady) throw new Error("Still loading backer fees. Try again in a moment, with a connection.");
     let failed = 0;
     for (const session of sessions) {
       if (session.backing === backing) continue;

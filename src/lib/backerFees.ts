@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { backingProblem, formatBacking, parseBacking, paySlips, splitAmount, UNASSIGNED, type BackingShare, type PaySlip } from "@/lib/backing";
+import { backingProblem, formatBacking, parseBacking, paySlips, sessionPaidMap, splitAmount, UNASSIGNED, type BackingShare, type PaySlip } from "@/lib/backing";
 import { personKeyOf, type Person } from "@/lib/ghosts";
 import { d, Decimal } from "@/lib/decimal";
 import { inputDate, sheetDate } from "@/lib/validation/schemas";
@@ -72,6 +72,26 @@ export function currentFees(rows: BackerFee[], date: string, known: Person[] = [
     .map(([key, row]) => ({ row, account: known.find((person) => person.id.toLowerCase() === key) }))
     .map(({ row, account }) => ({ person: account?.name ?? row.person, person_id: account?.id ?? row.person_id, fee: row.fee_per_hour, from: row.from_date }))
     .sort((a, b) => a.person.localeCompare(b.person));
+}
+
+/** The last session date this person has already paid for ("" if none): a new fee has to start after it. */
+export function paidThrough(sessions: { date: string; backing: string; backer_paid?: string; payroll_paid_at: string }[], isPerson: (name: string) => boolean): string {
+  let last = "";
+  for (const session of sessions) {
+    if (session.date <= last) continue;
+    const paid = sessionPaidMap(session);
+    if (parseBacking(session.backing).some((share) => isPerson(share.name) && paid.has(share.name.toLowerCase()))) last = session.date;
+  }
+  return last;
+}
+
+/** Fees for people who may see fund values but not rates: who is on one and when, never how much. */
+export function maskFees(rows: BackerFee[], people: Person[]): BackerFee[] {
+  const keyOf = personKeyOf(people);
+  return rows.map((row) => {
+    const id = keyOf(row.person_id || row.person);
+    return { ...row, person_id: people.some((person) => person.id.toLowerCase() === id) ? id : row.person_id, fee_per_hour: row.fee_per_hour === null ? null : 0, set_by: "", set_at: row.set_at };
+  });
 }
 
 export interface FeeSlip extends PaySlip {

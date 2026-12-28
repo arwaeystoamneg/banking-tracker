@@ -5,6 +5,7 @@ import { AuthorizationError, InputError, requireCurrentUser } from "@/lib/auth/s
 import { canManageAdmins } from "@/lib/auth/permissions";
 import { listTeamMembers } from "@/lib/auth/accounts";
 import { grantAdmin, listAdminIds, revokeAdmin } from "@/lib/auth/admins";
+import { refreshPersonsTrips } from "@/lib/api/tripFundAccess";
 import { syncFeeWithRole } from "@/lib/backerFeeStore";
 import { listRanks, setRank } from "@/lib/auth/ranks";
 import { CONFIGURED_ACCOUNT_ROLES, OWNER_ACCOUNT_ID } from "@/lib/auth/types";
@@ -52,13 +53,14 @@ export async function POST(request: NextRequest) {
     const willBeBacker = (role ?? target.role) === "backer";
     if (admin === true && willBeBacker) throw new InputError("A backer can't be an admin. Make them a partner first.");
     // The fee first: if it can't be saved, they stay as they were instead of becoming a backer with no fee.
-    if (role !== undefined) await syncFeeWithRole(target, role === "backer", user.name);
+    const feeChanged = role !== undefined && (await syncFeeWithRole(target, role === "backer", user.name));
     if (role === "backer") await revokeAdmin(target.id);
     if (admin === true) await grantAdmin(target.id, target.name, user.name);
     if (admin === false) await revokeAdmin(target.id);
     if (role !== undefined || frozen !== undefined) {
       await setRank(target.id, target.name, { ...(role ? { role } : {}), ...(frozen !== undefined ? { frozen } : {}) }, user.name);
     }
+    if (feeChanged) await refreshPersonsTrips(target.id, user);
     return NextResponse.json({ id: target.id, admin, role, frozen });
   } catch (err) {
     return apiError(err);

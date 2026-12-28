@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { currentFees, feesOf, type BackerFee } from "@/lib/backerFees";
+import { currentFees, feesOf, maskFees, paidThrough, paysNoCosts, type BackerFee } from "@/lib/backerFees";
 import { ghostNameSchema, personKeyOf, withGhostNames, type Ghost } from "@/lib/ghosts";
 import { investmentsOf, investors, type InvestmentData } from "@/lib/investments";
-import type { FundEntry } from "@/lib/tripFund";
+import { fundLedger, type FundEntry } from "@/lib/tripFund";
 import { sessionSchema } from "@/lib/validation/schemas";
 
 vi.mock("server-only", () => ({}));
@@ -54,6 +54,34 @@ describe("a ghost's portfolio", () => {
     const other = investmentsOf({ id: "hz", name: "Harold Z", aliases: [] }, "2026-12-28", data(""));
     expect(other.stakes).toEqual([]);
     expect(other.totals.putIn).toBe(0);
+  });
+});
+
+describe("bugs found on 2026-12-28", () => {
+  it("counts both shares when a session was split between someone and the ghost that became theirs", () => {
+    const people = withGhostNames(team, [ghost("hz")]);
+    const session = sessionSchema.parse({ session_id: "a", date: "2026-12-27", casino: "M8trix", buy_in: 1000, buy_out: 2000, time_in: "12:00", time_out: "17:00", player: "Damon", player_id: "damon", logged_by: "Damon", logged_at: "", owner_id: "damon", trip: "", backing: "Ray Tang:50|Harry:20|Harold Z:30", _row_version: 1 });
+    const mine = investmentsOf({ id: "hz", name: "Harold Z", aliases: ["Harry"] }, "2026-12-28", { sessions: [session], reimbursements: [], members: [], employees: [], fundEntries: [], feeOf: feesOf([], people) });
+    expect(mine.totals.result).toBe(500);
+    expect(mine.stakes.map((s) => s.pct)).toEqual([50]);
+  });
+  it("finds the last session someone has paid for", () => {
+    const row = (date: string, backer_paid: string, payroll_paid_at = "") => ({ date, backing: "Ray:50|Harry:50", backer_paid, payroll_paid_at });
+    const isHarry = (name: string) => name === "Harry";
+    expect(paidThrough([row("2026-12-20", "Harry@x"), row("2026-12-22", "Ray@x"), row("2026-12-24", "")], isHarry)).toBe("2026-12-20");
+    expect(paidThrough([row("2026-12-21", "", "2026-12-22T00:00:00Z")], isHarry)).toBe("2026-12-21");
+    expect(paidThrough([row("2026-12-24", "")], isHarry)).toBe("");
+  });
+  it("masked fees hide the rate but give the same fund shares", () => {
+    const people = withGhostNames(team, [ghost("hz")]);
+    const rows = [fee("Harry", "", 70)];
+    const masked = maskFees(rows, people);
+    expect(JSON.stringify(masked)).not.toContain("70");
+    const entries = [entry("Ray Tang", "ray", 8000, "1"), entry("Harold Z", "hz", 2000, "2"), { ...entry("", "", 500, "3"), kind: "payout" as const, category: "Hotel" }];
+    const worth = (paysNo: ReturnType<typeof paysNoCosts>) => fundLedger(entries, [], paysNo).summary.members.map((m) => m.dueBack.toNumber());
+    // Without the ghost list, as an employee's phone sees it.
+    expect(worth(paysNoCosts(feesOf(masked, team)))).toEqual(worth(paysNoCosts(feesOf(rows, people))));
+    expect(worth(paysNoCosts(feesOf(masked, team)))[1]).toBe(2000);
   });
 });
 

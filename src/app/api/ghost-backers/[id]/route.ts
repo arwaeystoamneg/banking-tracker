@@ -3,7 +3,8 @@ import { z } from "zod";
 import { apiError } from "@/lib/api/respond";
 import { listTeamMembers } from "@/lib/auth/accounts";
 import { AuthorizationError, InputError, requireCurrentUser } from "@/lib/auth/session";
-import { syncFeeWithRole } from "@/lib/backerFeeStore";
+import { refreshPersonsTrips } from "@/lib/api/tripFundAccess";
+import { removeGhostFees, syncFeeWithRole } from "@/lib/backerFeeStore";
 import { parseBacking } from "@/lib/backing";
 import { assignGhost, listGhosts, removeGhost, unassignGhost } from "@/lib/ghostStore";
 import { canMarkPayrollPaid } from "@/lib/payroll";
@@ -28,12 +29,15 @@ export async function PATCH(request: NextRequest, { params }: Params) {
       // The fee history stays with the ghost, so the account goes back to the default one.
       const previous = (await listTeamMembers()).find((person) => person.id === before?.linked_id);
       if (previous?.role === "backer") await syncFeeWithRole(previous, true, user.name);
+      for (const person of [freed.name, previous?.id]) if (person) await refreshPersonsTrips(person, user);
       return NextResponse.json(freed);
     }
     const target = (await listTeamMembers()).find((person) => person.id === account_id);
     if (!target) throw new InputError("No account with that id");
     if (target.role !== "backer") throw new InputError(`Set ${target.name}'s role to Backer under Ranks first`);
-    return NextResponse.json(await assignGhost(id, target.id, user.name));
+    const assigned = await assignGhost(id, target.id, user.name);
+    await refreshPersonsTrips(target.id, user);
+    return NextResponse.json(assigned);
   } catch (err) {
     return apiError(err);
   }
@@ -53,6 +57,7 @@ export async function DELETE(_request: NextRequest, { params }: Params) {
     const isGhost = (name: string) => name.trim().toLowerCase() === ghost.name.toLowerCase();
     const used = [...sessions, ...reimbursements].some((row) => parseBacking(row.backing).some((share) => isGhost(share.name))) || entries.some((entry) => isGhost(entry.person) || parseBacking(entry.paid_by).some((share) => isGhost(share.name)));
     if (used) throw new InputError(`${ghost.name} has money or sessions recorded, so it can't be removed`);
+    await removeGhostFees(ghost.name);
     await removeGhost(ghost);
     return NextResponse.json({ ok: true });
   } catch (err) {

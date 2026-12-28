@@ -9,7 +9,6 @@ import { useBackerFees } from "@/hooks/useBackerFees";
 import { useGhosts } from "@/hooks/useGhosts";
 import { useReimbursements } from "@/hooks/useReimbursements";
 import { useSessions } from "@/hooks/useSessions";
-import { paysNoCosts } from "@/lib/backerFees";
 import { parseBacking } from "@/lib/backing";
 import { formatDateForDisplay, todayDateString } from "@/lib/dates";
 import { d, formatMoney, parseMoneyInput } from "@/lib/decimal";
@@ -34,11 +33,11 @@ export function usePaidCosts(trip: string, entries: FundEntry[]) {
   const { people: team } = useGhosts();
   const { sessions } = useSessions();
   const { reimbursements } = useReimbursements();
-  const { feeOf } = useBackerFees();
+  const { costFree } = useBackerFees();
   return useMemo(() => {
-    const { summary, charged } = fundLedger(entries, fundSessions(sessions, trip), paysNoCosts(feeOf));
+    const { summary, charged } = fundLedger(entries, fundSessions(sessions, trip), costFree);
     const today = todayDateString();
-    const owners = summary.members.filter((m) => m.share.greaterThan(0) && !paysNoCosts(feeOf)(m, today));
+    const owners = summary.members.filter((m) => m.share.greaterThan(0) && !costFree(m, today));
     return reimbursements
       .filter((item) => item.status === "paid" && item.backing && tripKey(reimbursementTrip(item, sessions)) === tripKey(trip))
       .map((item) => {
@@ -55,7 +54,7 @@ export function usePaidCosts(trip: string, entries: FundEntry[]) {
         };
       })
       .sort((a, b) => b.item.amount - a.item.amount);
-  }, [entries, sessions, reimbursements, trip, team, feeOf]);
+  }, [entries, sessions, reimbursements, trip, team, costFree]);
 }
 
 /** Ray or admin: share a cost some people already paid (housing, usually) with everyone who's in the fund now. */
@@ -72,7 +71,7 @@ export function SharedCostForm({
 }) {
   const { people: team } = useGhosts();
   const { sessions } = useSessions();
-  const { feeOf } = useBackerFees();
+  const { costFree } = useBackerFees();
   const costs = usePaidCosts(trip, entries);
   const [costId, setCostId] = useState("");
   const [amount, setAmount] = useState("");
@@ -116,15 +115,15 @@ export function SharedCostForm({
       reimbursement_id: costId,
       _row_version: 1,
     };
-    const before = fundLedger(entries, played, paysNoCosts(feeOf)).summary;
-    const after = fundLedger([...entries, draft], played, paysNoCosts(feeOf));
+    const before = fundLedger(entries, played, costFree).summary;
+    const after = fundLedger([...entries, draft], played, costFree);
     if (after.uncounted.has(draft.entry_id)) return { counts: false as const };
     const changes = after.summary.members
       .map((m) => ({ key: m.key, name: m.name, share: m.share, change: m.dueBack.minus(before.members.find((b) => b.key === m.key)?.dueBack ?? d(0)).toDecimalPlaces(2) }))
       .filter((row) => !row.change.isZero())
       .sort((a, b) => a.change.comparedTo(b.change));
     return { counts: true as const, changes };
-  }, [parsed, paidBy, sessions, trip, date, category, entries, team, costId, feeOf]);
+  }, [parsed, paidBy, sessions, trip, date, category, entries, team, costId, costFree]);
 
   async function save() {
     if (!(parsed > 0)) return setError("Enter an amount, like 500 or 1.5k.");

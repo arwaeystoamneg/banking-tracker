@@ -2,18 +2,24 @@ import { NextResponse, type NextRequest } from "next/server";
 import { apiError } from "@/lib/api/respond";
 import { AuthorizationError, requireCurrentUser } from "@/lib/auth/session";
 import { listTeamMembers } from "@/lib/auth/accounts";
-import { backerFeeInputSchema } from "@/lib/backerFees";
+import { backerFeeInputSchema, maskFees } from "@/lib/backerFees";
 import { listPeople } from "@/lib/ghostStore";
-import { listBackerFees, setBackerFee } from "@/lib/backerFeeStore";
+import { canSeeFunds, refreshPersonsTrips } from "@/lib/api/tripFundAccess";
+import { assertFeeKeepsPaid, listBackerFees, setBackerFee } from "@/lib/backerFeeStore";
 import { canMarkPayrollPaid, canSeeAllPayroll } from "@/lib/payroll";
 
 export const dynamic = "force-dynamic";
 
-/** Every backer's dated fee, for people who can see everyone's pay; nobody else gets any. */
+/**
+ * Every backer's dated fee, for people who can see everyone's pay. Others who can see funds get who is on a fee but not
+ * how much: a fund's shares can't be worked out without it.
+ */
 export async function GET() {
   try {
     const user = await requireCurrentUser();
-    return NextResponse.json(canSeeAllPayroll(user) ? await listBackerFees() : [], { headers: { "Cache-Control": "no-store" } });
+    const rows = canSeeFunds(user) ? await listBackerFees() : [];
+    const visible = canSeeAllPayroll(user) || rows.length === 0 ? rows : maskFees(rows, await listPeople(await listTeamMembers()));
+    return NextResponse.json(visible, { headers: { "Cache-Control": "no-store" } });
   } catch (err) {
     return apiError(err);
   }
@@ -30,7 +36,11 @@ export async function POST(request: NextRequest) {
     const people = await listPeople(team);
     const found = people.find((person) => (input.person_id ? person.id === input.person_id.toLowerCase() : person.name.trim().toLowerCase() === typed || person.id === typed));
     const member = found && team.find((person) => person.id === found.id);
-    return NextResponse.json(await setBackerFee(member ? { ...input, person: member.name, person_id: member.id } : { ...input, person_id: "" }, user.name, people));
+    const change = member ? { ...input, person: member.name, person_id: member.id } : { ...input, person_id: "" };
+    await assertFeeKeepsPaid(change, people);
+    const saved = await setBackerFee(change, user.name, people);
+    await refreshPersonsTrips(change.person_id || change.person, user);
+    return NextResponse.json(saved);
   } catch (err) {
     return apiError(err);
   }

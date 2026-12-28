@@ -150,7 +150,10 @@ Decisions already made — do not relitigate without asking:
   `src/lib/ghosts.ts`, managed on /investments). A ghost is only a name used in splits, funds and fees. `linked_id` gives it to a backer
   account (from the card, or while approving a sign-up); rows are never rewritten. Instead reads resolve either name to the account:
   `listFundEntries` stamps the account id, `feesOf`/`currentFees` take `withGhostNames(team, ghosts)`, `investmentsOf` takes `aliases`.
-  A sign-up sharing a ghost's name can only be approved together with that ghost.
+  A fee can't start on or before a session the person has already paid for (`paidThrough`), so paid slips never change. Changing a fee,
+  role or ghost re-splits owed expenses on trips whose fund they're in (`refreshPersonsTrips`). People who can't see pay (employees) get
+  `/api/backer-fees` with the amounts masked: only who is on a fee, which fund shares depend on (`costFree` in `useBackerFees`).
+  A sign-up sharing a ghost's name or username can only be approved together with that ghost.
   Investments page (`/investments`, linked from Stats; admins also get an Invest tab): `investmentsOf` in `src/lib/investments.ts`; a session on a trip whose fund the
   person is in counts through the fund's value, others by share, so nothing counts twice.
 

@@ -5,7 +5,10 @@ import { AuthorizationError } from "@/lib/auth/session";
 import { canMarkPayrollPaid } from "@/lib/payroll";
 import { listTeamMembers } from "@/lib/auth/accounts";
 import { isAdmin, isConfiguredAccountRole, type AuthUser } from "@/lib/auth/types";
-import { applyFundBacking } from "@/lib/tripRecords";
+import { applyFundBacking, listFundEntries } from "@/lib/tripRecords";
+import { listPeople } from "@/lib/ghostStore";
+import { personKeyOf } from "@/lib/ghosts";
+import { tripKey } from "@/lib/tripFund";
 
 /** Anyone with a real (non-demo) account can see trip funds and send in their own contribution. */
 export function canSeeFunds(user: AuthUser): boolean {
@@ -33,5 +36,22 @@ export async function refreshFundBackingAfterSave(trip: string, user: AuthUser):
   } catch (error) {
     console.error(`Saved, but couldn't update backers for ${trip}`, error);
     return { updated: 0, skippedPaid: 0, reimbursements: 0, missed: 0, failed: true };
+  }
+}
+
+/**
+ * After someone's fee, role or ghost changes: brings the trips whose fund they put money in up to date, so expenses
+ * still owed move to (or off) them. Never fails the change itself; "Update backers now" on the trip does the same.
+ */
+export async function refreshPersonsTrips(person: string, user: AuthUser): Promise<void> {
+  try {
+    const [entries, team] = await Promise.all([listFundEntries(), listTeamMembers()]);
+    const keyOf = personKeyOf(await listPeople(team));
+    const key = keyOf(person);
+    const trips = new Map<string, string>();
+    for (const entry of entries) if (entry.kind === "contribution" && entry.status !== "pending" && (keyOf(entry.person_id) === key || keyOf(entry.person) === key)) trips.set(tripKey(entry.trip), entry.trip);
+    for (const trip of trips.values()) await refreshFundBackingAfterSave(trip, user);
+  } catch (error) {
+    console.error("Saved, but couldn't update this person's trips", error);
   }
 }

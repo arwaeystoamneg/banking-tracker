@@ -4,7 +4,6 @@ import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { useGhosts } from "@/hooks/useGhosts";
 import { useBackerFees } from "@/hooks/useBackerFees";
-import { paysNoCosts } from "@/lib/backerFees";
 import { SharedCostForm, usePaidCosts } from "@/components/trips/SharedCostForm";
 import { Chip } from "@/components/ui/Chip";
 import { Input } from "@/components/ui/Input";
@@ -48,11 +47,11 @@ export function TripFund({ trip }: { trip: string }) {
   const canEdit = canMarkPayrollPaid(user);
   const { entries, isLoading, error, add, confirm, remove, applyBacking } = useTripFund(trip);
   const { sessions } = useSessions();
-  const { feeOf } = useBackerFees();
+  const { costFree, ready: feesReady, missing: feesMissing } = useBackerFees();
   const { startedTrips, setFundBacks } = useStartedTrips();
   const record = startedTrips.find((candidate) => candidate.name.toLowerCase() === trip.toLowerCase());
   const tripSessions = useMemo(() => fundSessions(sessions, trip), [sessions, trip]);
-  const { summary, uncounted } = useMemo(() => fundLedger(entries, tripSessions, paysNoCosts(feeOf)), [entries, tripSessions, feeOf]);
+  const { summary, uncounted } = useMemo(() => fundLedger(entries, tripSessions, costFree), [entries, tripSessions, costFree]);
   const paidCosts = usePaidCosts(trip, entries);
   const toShare = paidCosts.find((cost) => cost.missing.length > 0);
   const history = useMemo(
@@ -106,6 +105,8 @@ export function TripFund({ trip }: { trip: string }) {
   }
 
   async function settleUp() {
+    // Without the fees, backers would be charged the trip's costs and get too little back.
+    if (!feesReady) return setActionError("Still loading backer fees. Try again in a moment, with a connection.");
     if (!confirmSettle) return setConfirmSettle(true);
     await act(async () => {
       const date = todayDateString();
@@ -149,6 +150,7 @@ export function TripFund({ trip }: { trip: string }) {
 
       {isLoading ? <p className="text-sm text-muted">Loading…</p> : null}
       {error ? <p className="text-xs text-red-400">Couldn&apos;t load the fund. It needs a connection.</p> : null}
+      {!error && feesMissing ? <p className="text-xs text-red-400">Couldn&apos;t load backer fees, so shares here may be off. Reload with a connection.</p> : null}
 
       {recording ? (
         canEdit ? (
