@@ -37,10 +37,14 @@ export const tripStartSchema = z.object({
  * - income: money in that isn't anyone's stake (winnings, a rebate). Shared out by contribution share.
  * - shared: a cost of the trip some people already paid themselves (housing they reimbursed). Every owner is charged
  *   their share and `paid_by` is credited, so nobody pays anyone directly. No cash moves and the value stays the same.
+ * - pay: a session's player paid out of the fund. `charges` says exactly what comes out of each owner's stake (their share
+ *   of the wage, or their hourly fee). Made only by Pay from stack, one per session. See src/lib/stackPay.ts.
  * - pledge: what Ray asked someone to put in. Not money; shows who still owes their part.
  */
-export const FUND_KINDS = ["contribution", "payout", "refund", "income", "pledge", "shared"] as const;
+export const FUND_KINDS = ["contribution", "payout", "refund", "income", "pledge", "shared", "pay"] as const;
 export type FundKind = (typeof FUND_KINDS)[number];
+/** The kinds people record by hand. */
+export const ENTERED_KINDS = ["contribution", "payout", "refund", "income", "pledge", "shared"] as const satisfies readonly FundKind[];
 
 export const FUND_KIND_LABELS: Record<FundKind, string> = {
   contribution: "Put in",
@@ -49,9 +53,10 @@ export const FUND_KIND_LABELS: Record<FundKind, string> = {
   income: "Other money in",
   pledge: "Asked for",
   shared: "Shared cost",
+  pay: "Pay from stack",
 };
 
-export const FUND_CATEGORIES = ["Hotel", "Travel", "Food", "Bankroll", "Pay", "Other"] as const;
+export const FUND_CATEGORIES = ["Hotel", "Travel", "Food", "Bankroll", "Other"] as const;
 
 export const fundEntrySchema = z.object({
   entry_id: z.string().trim().min(1),
@@ -75,6 +80,9 @@ export const fundEntrySchema = z.object({
   paid_by: z.string().trim().default(""),
   /** Shared cost only: the reimbursement it came from, if any. */
   reimbursement_id: z.string().trim().default(""),
+  /** Pay only: the session it paid for, and each owner's part as "ray:117.88|kevin:64.22" (fund member keys). */
+  session_id: z.string().trim().optional(),
+  charges: z.string().trim().optional(),
   _row_version: z.number().int().positive(),
 });
 export type FundEntry = z.infer<typeof fundEntrySchema>;
@@ -83,7 +91,7 @@ export const fundEntryCreateSchema = z
   .object({
     trip: z.string().trim().min(1),
     date: inputDate,
-    kind: z.enum(FUND_KINDS),
+    kind: z.enum(ENTERED_KINDS),
     person: z.string().trim().max(80).default(""),
     person_id: z.string().trim().max(80).default(""),
     amount: z.number().positive().max(10_000_000),
@@ -193,6 +201,21 @@ export function payerSplit(paidBy: string, entries: FundEntry[], team: Person[])
   return formatBacking([...byKey.values()]);
 }
 
+/** Pay charges as stored. The key can hold a ":" itself ("name:harry"), so the amount is what follows the last one. */
+export function formatCharges(charges: Map<string, Decimal>): string {
+  return [...charges].map(([key, amount]) => `${key}:${amount.toFixed(2)}`).join("|");
+}
+
+export function parseCharges(text: string | undefined): Map<string, Decimal> {
+  const out = new Map<string, Decimal>();
+  for (const piece of (text ?? "").split("|")) {
+    const at = piece.lastIndexOf(":");
+    const amount = piece.slice(at + 1).trim();
+    if (at > 0 && /^-?\d+(\.\d+)?$/.test(amount)) out.set(piece.slice(0, at).trim().toLowerCase(), d(amount));
+  }
+  return out;
+}
+
 type LedgerEvent = { at: string; entry: FundEntry } | { at: string; session: FundSession };
 
 /**
@@ -222,6 +245,8 @@ function ledgerEvents(entries: FundEntry[], sessions: FundSession[]): LedgerEven
       return position(date, date > fundedOn && refunded !== undefined && refunded < at ? 4 : 0, 0, at);
     }
     if (date < fundedOn) return position(date, 1, 0, at);
+    // After the day's sessions: pay is for play that's done, and those sessions keep the shares they started with.
+    if (entry.kind === "pay") return position(date, 3, 0, at);
     if (entry.kind === "refund") return position(date, 4, 0, at);
     return position(date, date === fundedOn ? 1 : 0, 0, at);
   };
@@ -253,6 +278,10 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = [], p
   /** Who each shared cost was charged to, and shared costs that couldn't count (nobody in yet, or bigger than the fund). */
   const charged = new Map<string, FundShare[]>();
   const uncounted = new Set<string>();
+  /** What each pay entry took out of each owner's stake, by member key. */
+  const paidByStake = new Map<string, Map<string, Decimal>>();
+  /** Pay entries whose charges couldn't be used (a stake got too small), so everyone paid by share. */
+  const lumped = new Set<string>();
   /** How much of each reimbursement has been shared so far. */
   const sharedSoFar = new Map<string, Decimal>();
   const confirmed = entries.filter((entry) => entry.status !== "pending");
@@ -399,6 +428,36 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = [], p
         categories.set(category, (categories.get(category) ?? zero).plus(fresh));
         break;
       }
+      case "pay": {
+        const price = unitValue();
+        const charges = new Map<string, Decimal>();
+        // An owner recorded by name may have an account by now.
+        for (const [key, charge] of parseCharges(entry.charges)) {
+          const now = key.startsWith("name:") ? (idOf(key.slice(5)) ?? key) : key;
+          charges.set(now, (charges.get(now) ?? zero).plus(charge));
+        }
+        const fits =
+          price.greaterThan(0) &&
+          value.greaterThan(amount) &&
+          [...charges.values()].reduce((sum, charge) => sum.plus(charge), zero).equals(amount) &&
+          [...charges].every(([key, charge]) => members.has(key) && members.get(key)!.units.times(price).plus(0.005).greaterThanOrEqualTo(charge));
+        if (fits) {
+          for (const [key, charge] of charges) {
+            const m = members.get(key)!;
+            const left = Decimal.max(m.units.minus(charge.dividedBy(price)), zero);
+            units = units.minus(m.units).plus(left);
+            m.units = left;
+          }
+          paidByStake.set(entry.entry_id, charges);
+        } else {
+          lumped.add(entry.entry_id);
+          paidByStake.set(entry.entry_id, new Map(shares().map((share) => [share.key, amount.times(share.pct).dividedBy(100)])));
+        }
+        value = value.minus(amount);
+        totals.paidOut = totals.paidOut.plus(amount);
+        categories.set("Pay", (categories.get("Pay") ?? zero).plus(amount));
+        break;
+      }
       case "payout": {
         const payers = entry.category === "Bankroll" ? null : costPayers(entry.date);
         if (!payers || !chargePayers(payers, amount)) value = value.minus(amount);
@@ -447,7 +506,7 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = [], p
     byCategory: [...categories.entries()].map(([category, amount]) => ({ category, amount })).sort((a, b) => b.amount.comparedTo(a.amount)),
     pending: entries.filter((entry) => entry.status === "pending"),
   };
-  return { summary, snapshots, charged, uncounted, currentShares: shares() };
+  return { summary, snapshots, charged, uncounted, paidByStake, lumped, currentShares: shares() };
 }
 
 /** The fund's balance, who owns what, who still owes, and what each person gets back if it closed now. */

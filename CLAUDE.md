@@ -240,8 +240,8 @@ One trip per player at a time; nothing on the logging form changes.
 Started trips + trip fund (2026-12-16, ownership 2026-12-22): Ray/admin start a trip by name on Stats → Trips (`Trips` tab:
 trip_key · name · started_on · started_by · started_at · _row_version · fund_backs), so it has a page before any session;
 started trips show in the trip pickers. Each trip page has a fund (`TripFund` tab: entry_id · trip · date · kind
-contribution|payout|refund|income|pledge|shared · person · person_id · amount · category · note · recorded_by · recorded_at ·
-_row_version · status · paid_by · reimbursement_id). The fund is a unit ledger (`fundLedger` in `src/lib/tripFund.ts`): its value = money in − out + the
+contribution|payout|refund|income|pledge|shared|pay · person · person_id · amount · category · note · recorded_by · recorded_at ·
+_row_version · status · paid_by · reimbursement_id · session_id · charges). The fund is a unit ledger (`fundLedger` in `src/lib/tripFund.ts`): its value = money in − out + the
 trip's finished session results (gross); a contribution buys units at the value per unit that moment (contributions and costs come
 before that date's sessions, refunds after them; anything dated before the first contribution counts right after it;
 a fund emptied to under half a cent has no owners), so ownership % = units share and later joiners don't take earlier wins or losses. A
@@ -250,6 +250,13 @@ contribution into a fund worth ≤ 0 wipes the old owners (they owe the shortfal
 in the fund on its date: every owner is charged by share and `paid_by` (`Name:pct|…`) is credited in units, so nobody pays anyone directly;
 cash and fund value don't move. One bigger than the fund that day (or with no owners) isn't counted and is flagged. Sharing
 the same reimbursement again (another newcomer) credits whoever it was last charged to.
+Pay from stack (2026-12-28, `src/lib/stackPay.ts`, `POST /api/trip-fund/pay`, `PayFromStack` on the trip page and Pay tab): Ray/admin pay a
+player's owed sessions out of the fund. One `pay` entry per session (`tf_pay_<session_id>`) whose `charges` (`key:amount|…`, fund member keys)
+are each owner's slip less any leftover fee credited to HOUSE; they add up to the pay and are stored, never recomputed. The ledger sells
+units for them after that day's sessions (if a stake no longer covers its part, everyone pays by share: `lumped`). Sessions are marked paid
+first (the version check stops double pay), then the entry is added. While paid this way a session's trip, backers, date, times and
+player can't change, and it can't be deleted; Undo (Pay tab, or ✕ on the entry) returns the money and marks it owed. Investments
+adds these charges back to the result and lists them as costs, so they count once. Reimbursements aren't paid this way yet.
 Anyone on the team can send in their own contribution (status pending) until Ray/admin confirms it; only Ray/admin record
 anything else. `fund_backs` on: each unpaid session of the trip gets backers = owners' shares when it started (backer names
 reuse the sheet's spelling, e.g. "Ray"), so pay slips go to the owners; reapplied after every fund change by Ray/admin, on

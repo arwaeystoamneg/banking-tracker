@@ -101,6 +101,26 @@ function samePerson(a: { player: string; player_id: string }, b: { player: strin
   return a.player.trim().toLowerCase() === b.player.trim().toLowerCase();
 }
 
+/** What can't change on a session paid from the trip's stack: the fund holds exactly what each owner was charged for it. */
+const STACK_PAID_KEYS = ["trip", "backing", "date", "time_in", "time_out", "player", "player_id"] as const;
+
+async function assertNotStackPaid(session: Session): Promise<void> {
+  if (!session.payroll_paid_at && !session.backer_paid?.trim()) return;
+  const { getStackPay } = await import("@/lib/tripRecords");
+  if (await getStackPay(session.session_id)) throw new InputError("This session was paid from the trip's stack. Undo that on the Pay tab first.");
+}
+
+/**
+ * Undoing any part of a session paid from the stack undoes all of it: the money goes back into the fund first, so if
+ * the rest fails, trying again finishes it. True if there was a stack payment.
+ */
+async function returnStackPay(session: Session): Promise<boolean> {
+  const { getStackPay, removeFundEntry } = await import("@/lib/tripRecords");
+  const entry = await getStackPay(session.session_id);
+  if (entry) await removeFundEntry(entry.entry_id, entry._row_version);
+  return Boolean(entry);
+}
+
 async function requiredSession(repos: Repositories, id: string): Promise<Session> {
   const session = await repos.sessions.get(id);
   if (!session) throw new NotFoundError("Sessions", id);
@@ -512,6 +532,19 @@ export function createAuthorizedRepositories(
               Object.assign(changes, { payroll_paid_at: now, payroll_paid_by: user.name });
             }
           }
+          const moved = (["trip", "backing"] as const).some((key) => key in changes && changes[key] !== (session[key] ?? ""));
+          if (moved) await assertNotStackPaid(session);
+          if (session.payroll_paid_at && changes.payroll_paid_at === "" && (await returnStackPay(session))) {
+            Object.assign(changes, { payroll_paid_at: "", payroll_paid_by: "", backer_paid: "" });
+            const undone = await repos.sessions.update(id, changes, expectedVersion);
+            try {
+              const { applyFundBacking } = await import("@/lib/tripRecords");
+              await applyFundBacking(session.trip ?? "", repos, team);
+            } catch (error) {
+              console.error("Undid the payment, but couldn't update the trip's backers", error);
+            }
+            return undone;
+          }
           return repos.sessions.update(id, changes, expectedVersion);
         }
         let safePatch: SessionPatch = withoutKeys(patch, [
@@ -545,6 +578,7 @@ export function createAuthorizedRepositories(
         if (session.backer_paid?.trim() && !approver && (["date", "time_in", "time_out", "player", "player_id"] as const).some((key) => candidate[key] !== session[key])) {
           throw new AuthorizationError("Part of this session's pay has been sent; ask Ray or an admin to change its times or player");
         }
+        if (STACK_PAID_KEYS.some((key) => candidate[key] !== session[key])) await assertNotStackPaid(session);
         if (isSessionOpen(session) && !isSessionOpen(candidate)) {
           const roundCount = (await repos.rounds.list()).filter((round) => round.session_id === id).length;
           if (roundCount > 0 && candidate.coverage_pct === null) {
@@ -567,6 +601,7 @@ export function createAuthorizedRepositories(
         if ((session.payroll_paid_at || session.backer_paid?.trim()) && !canMarkPayrollPaid(user)) {
           throw new AuthorizationError("This session has been paid; ask Ray or an admin to delete it");
         }
+        await assertNotStackPaid(session);
         const rounds = (await repos.rounds.list()).filter((row) => row.session_id === id);
         for (const round of rounds) {
           await repos.rounds.remove(round.round_id, round._row_version);

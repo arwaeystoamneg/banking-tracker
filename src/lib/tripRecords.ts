@@ -9,6 +9,7 @@ import { listGhosts, listPeople } from "@/lib/ghostStore";
 import { listBackerFees } from "@/lib/backerFeeStore";
 import { expenseBacking, feesOf, paysNoCosts, type FeeOf } from "@/lib/backerFees";
 import { reimbursementTrip } from "@/lib/reimbursementTrip";
+import { stackEntryId } from "@/lib/stackPay";
 import { normalizeBacking, parseBacking } from "@/lib/backing";
 import {
   fundEntrySchema,
@@ -148,12 +149,29 @@ export async function addFundEntry(entry: FundEntryCreate, recordedBy: string, p
       category: entry.kind === "payout" || entry.kind === "shared" ? entry.category || "Other" : "",
       paid_by: entry.kind === "shared" ? normalizeBacking(entry.paid_by ?? "") : "",
       reimbursement_id: entry.kind === "shared" ? (entry.reimbursement_id ?? "") : "",
+      session_id: "",
+      charges: "",
       recorded_by: recordedBy,
       recorded_at: new Date().toISOString(),
       status: pending ? "pending" : "",
     },
     id,
   );
+}
+
+/** Records a session's pay coming out of the fund. A row left over from an undo that didn't finish is replaced. */
+export async function addStackPay(entry: FundEntry, recordedBy: string): Promise<FundEntry> {
+  const store = await fundStore();
+  const { entry_id, _row_version: _version, ...fields } = entry;
+  void _version;
+  const stale = await store.get(entry_id);
+  if (stale) await store.remove(entry_id, stale._row_version);
+  return store.create({ ...fields, recorded_by: recordedBy, recorded_at: new Date().toISOString() }, entry_id);
+}
+
+/** The fund entry that paid this session, or null when it was paid outside the fund (or not at all). */
+export async function getStackPay(sessionId: string): Promise<FundEntry | null> {
+  return (await fundStore()).get(stackEntryId(sessionId));
 }
 
 export async function getFundEntry(id: string): Promise<FundEntry | null> {

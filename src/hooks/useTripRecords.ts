@@ -65,7 +65,7 @@ export function useTripFund(trip: string) {
     staleTime: 10_000,
   });
   const refresh = async () => {
-    await queryClient.invalidateQueries({ queryKey: key });
+    await Promise.all([queryClient.invalidateQueries({ queryKey: key }), queryClient.invalidateQueries({ queryKey: ["investments"] })]);
     // Backers may have changed on the trip's sessions: pull them so the Pay tab's slips match.
     await refreshTabCache("sessions").catch(() => undefined);
   };
@@ -96,6 +96,9 @@ export function useTripFund(trip: string) {
     confirm: (entry: FundEntry) => run(() => send(`/api/trip-fund/${encodeURIComponent(entry.entry_id)}`, "PATCH")),
     remove: (entry: FundEntry) =>
       run(() => send(`/api/trip-fund/${encodeURIComponent(entry.entry_id)}`, "DELETE", { expectedVersion: entry._row_version })),
+    /** Pays the player for these sessions out of the fund. `total` is what the screen showed; the server refuses if it differs. */
+    payFromStack: (sessionIds: string[], total: number) =>
+      run(() => send<{ paid: number; skipped: number; backing: BackingResult }>("/api/trip-fund/pay", "POST", { trip, session_ids: sessionIds, total })),
     applyBacking: () => run(() => send<BackingResult>("/api/trip-fund/apply", "POST", { trip })),
   };
 }

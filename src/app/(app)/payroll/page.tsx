@@ -14,6 +14,7 @@ import { reimbursementSlips, sortedTotals, UNASSIGNED } from "@/lib/backing";
 import { BackerSlips, type BackerRow } from "@/components/payroll/BackerSlips";
 import { ratesFor, sessionPay, totalPay, type PayRates } from "@/lib/overtime";
 import type { PayrollMember } from "@/lib/validation/schemas";
+import { PayFromStack } from "@/components/trips/PayFromStack";
 import { PaySwitcher } from "@/components/payroll/PaySwitcher";
 import { PayrollSessionRow } from "@/components/payroll/PayrollSessionRow";
 import { useCurrentUser, useTeam } from "@/components/providers/AuthProvider";
@@ -103,6 +104,9 @@ export default function PayrollPage() {
     return order.map(({ name }) => rows.get(name)!);
   }, [summaries, payrollMembers, paidWindow, reimbursements, feeOf]);
 
+  const unpaidTrips = new Map<string, string>();
+  for (const summary of summaries) for (const session of summary.unpaid) if (session.trip?.trim()) unpaidTrips.set(session.trip.trim().toLowerCase(), session.trip.trim());
+
   return (
     <main className="mx-auto max-w-lg space-y-4 px-4 pt-4 pb-8">
       <PaySwitcher />
@@ -112,6 +116,8 @@ export default function PayrollPage() {
           Sessions since {formatDateForDisplay(PAYROLL_START_DATE)}. {canMark ? "Check each one off once paid." : "Ray or an admin checks sessions off once paid."}
         </p>
       </div>
+
+      {canMark && !isLoading ? [...unpaidTrips].map(([key, trip]) => <PayFromStack key={key} trip={trip} showTrip />) : null}
 
       {!isLoading && canSeeAllPayroll(user) && byBacker.length > 0 ? (
         <section className="space-y-2 rounded-2xl border border-border bg-surface p-4">

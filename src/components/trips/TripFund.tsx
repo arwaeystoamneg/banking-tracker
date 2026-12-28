@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/Button";
 import { useGhosts } from "@/hooks/useGhosts";
 import { useBackerFees } from "@/hooks/useBackerFees";
 import { SharedCostForm, usePaidCosts } from "@/components/trips/SharedCostForm";
+import { PayFromStack } from "@/components/trips/PayFromStack";
 import { Chip } from "@/components/ui/Chip";
 import { Input } from "@/components/ui/Input";
 import { PersonPicker, type PickedPerson } from "@/components/ui/PersonPicker";
@@ -24,13 +25,14 @@ import {
   fundSessions,
   settleUpRefunds,
   type FundEntry,
-  type FundKind,
+  type ENTERED_KINDS,
 } from "@/lib/tripFund";
 
-const RECORD_KINDS: FundKind[] = ["contribution", "payout", "shared", "pledge", "refund", "income"];
-const KIND_HINTS: Record<FundKind, string> = {
+type RecordKind = (typeof ENTERED_KINDS)[number];
+const RECORD_KINDS: RecordKind[] = ["contribution", "payout", "shared", "pledge", "refund", "income"];
+const KIND_HINTS: Record<RecordKind, string> = {
   contribution: "Someone sent money into the fund.",
-  payout: "The fund paid for something. Pick who got it if it went to a person.",
+  payout: "The fund paid for something. Pick who got it if it went to a person. For a player's wages use Pay from stack instead.",
   shared: "Some of you already paid for this (like housing). Everyone in the fund gets charged their share, and whoever paid gets credited.",
   pledge: "How much you're asking this person to put in. It isn't money yet; they show as owing until they send it.",
   refund: "Money handed back to someone who put in.",
@@ -51,7 +53,7 @@ export function TripFund({ trip }: { trip: string }) {
   const { startedTrips, setFundBacks } = useStartedTrips();
   const record = startedTrips.find((candidate) => candidate.name.toLowerCase() === trip.toLowerCase());
   const tripSessions = useMemo(() => fundSessions(sessions, trip), [sessions, trip]);
-  const { summary, uncounted } = useMemo(() => fundLedger(entries, tripSessions, costFree), [entries, tripSessions, costFree]);
+  const { summary, uncounted, lumped } = useMemo(() => fundLedger(entries, tripSessions, costFree), [entries, tripSessions, costFree]);
   const paidCosts = usePaidCosts(trip, entries);
   const toShare = paidCosts.find((cost) => cost.missing.length > 0);
   const history = useMemo(
@@ -62,7 +64,7 @@ export function TripFund({ trip }: { trip: string }) {
     [entries],
   );
   const [recording, setRecording] = useState(false);
-  const [startKind, setStartKind] = useState<FundKind>("contribution");
+  const [startKind, setStartKind] = useState<RecordKind>("contribution");
   const [copied, setCopied] = useState("");
   const [confirmSettle, setConfirmSettle] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -171,6 +173,8 @@ export function TripFund({ trip }: { trip: string }) {
           </Button>
         </div>
       ) : null}
+
+      {canEdit && !recording ? <PayFromStack trip={trip} /> : null}
 
       {summary.pending.length > 0 ? (
         <div className="space-y-1 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3">
@@ -315,7 +319,7 @@ export function TripFund({ trip }: { trip: string }) {
       ) : null}
       {actionError ? <p className="text-xs text-red-400">{actionError}</p> : null}
 
-      {history.length > 0 ? <History entries={history} uncounted={uncounted} canEdit={canEdit} onRemove={(entry) => remove(entry).then(() => undefined)} /> : null}
+      {history.length > 0 ? <History entries={history} uncounted={uncounted} lumped={lumped} canEdit={canEdit} onRemove={(entry) => remove(entry).then(() => undefined)} /> : null}
     </section>
   );
 }
@@ -377,7 +381,7 @@ function SelfContributionForm({
   );
 }
 
-function History({ entries, uncounted, canEdit, onRemove }: { entries: FundEntry[]; uncounted: Set<string>; canEdit: boolean; onRemove: (entry: FundEntry) => Promise<void> }) {
+function History({ entries, uncounted, lumped, canEdit, onRemove }: { entries: FundEntry[]; uncounted: Set<string>; lumped: Set<string>; canEdit: boolean; onRemove: (entry: FundEntry) => Promise<void> }) {
   const [open, setOpen] = useState(false);
   const [confirming, setConfirming] = useState("");
   const [error, setError] = useState("");
@@ -402,7 +406,7 @@ function History({ entries, uncounted, canEdit, onRemove }: { entries: FundEntry
       <p className="text-xs font-medium uppercase tracking-wide text-muted">History</p>
       <div className="divide-y divide-border">
         {shown.map((entry) => {
-          const out = entry.kind === "payout" || entry.kind === "refund";
+          const out = entry.kind === "payout" || entry.kind === "refund" || entry.kind === "pay";
           const tone = entry.kind === "pledge" || entry.kind === "shared" ? "text-muted-strong" : out ? "text-red-400" : "text-emerald-400";
           const sign = entry.kind === "pledge" || entry.kind === "shared" ? "" : out ? "−" : "+";
           return (
@@ -410,14 +414,17 @@ function History({ entries, uncounted, canEdit, onRemove }: { entries: FundEntry
               <div className="min-w-0">
                 <p className="truncate text-sm text-foreground">
                   {FUND_KIND_LABELS[entry.kind]}
-                  {entry.person ? (entry.kind === "payout" || entry.kind === "refund" ? ` to ${entry.person}` : entry.kind === "pledge" ? ` of ${entry.person}` : ` by ${entry.person}`) : ""}
-                  {entry.category ? ` · ${entry.category}` : ""}
+                  {entry.person ? (out ? ` to ${entry.person}` : entry.kind === "pledge" ? ` of ${entry.person}` : ` by ${entry.person}`) : ""}
+                  {entry.category && entry.kind !== "pay" ? ` · ${entry.category}` : ""}
                 </p>
                 <p className="truncate text-xs text-muted">
                   <span className="num">{formatDateForDisplay(entry.date)}</span>
                   {entry.kind === "shared" ? ` · paid by ${describeBacking(entry.paid_by)}` : ""}
                   {entry.note ? ` · ${entry.note}` : ""}
                 </p>
+                {lumped.has(entry.entry_id) ? (
+                  <p className="text-xs text-amber-400">Taken from everyone by share: someone&apos;s stake no longer covers their part.</p>
+                ) : null}
                 {uncounted.has(entry.entry_id) ? (
                   <p className="text-xs text-amber-400">Not counted: the fund was worth less than this that day.</p>
                 ) : null}
@@ -434,7 +441,7 @@ function History({ entries, uncounted, canEdit, onRemove }: { entries: FundEntry
                     className={`min-h-9 rounded-lg px-2 text-xs ${confirming === entry.entry_id ? "bg-red-600/90 text-white" : "text-muted active:text-foreground"}`}
                     aria-label="Delete entry"
                   >
-                    {confirming === entry.entry_id ? "Delete?" : "✕"}
+                    {confirming === entry.entry_id ? (entry.kind === "pay" ? "Undo pay?" : "Delete?") : "✕"}
                   </button>
                 ) : null}
               </div>
@@ -461,7 +468,7 @@ function RecordForm({
 }: {
   trip: string;
   entries: FundEntry[];
-  startKind: FundKind;
+  startKind: RecordKind;
   onAdd: (entries: Parameters<ReturnType<typeof useTripFund>["add"]>[0]) => Promise<void>;
   onClose: () => void;
 }) {
@@ -470,7 +477,7 @@ function RecordForm({
   const { ghosts } = useGhosts();
   // A ghost is saved by name: the server drops an id that isn't an account's.
   const team = [...accounts, ...ghosts.filter((ghost) => !ghost.linked_id).map((ghost) => ({ id: ghost.ghost_id, name: ghost.name }))];
-  const [kind, setKind] = useState<FundKind>(startKind);
+  const [kind, setKind] = useState<RecordKind>(startKind);
   const [person, setPerson] = useState<PickedPerson>(NOBODY);
   const [amount, setAmount] = useState("");
   const [category, setCategory] = useState<string>("Hotel");

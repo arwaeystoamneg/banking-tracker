@@ -32,6 +32,8 @@ export interface Stake {
   /** What the session cost them: their hourly fee, or their share of the wage. */
   cost: number;
   costPaid: boolean;
+  /** Paid out of the trip's fund, so the cost already came off their stake. */
+  fromStack: boolean;
 }
 
 export interface FundStake {
@@ -40,7 +42,7 @@ export interface FundStake {
   returned: number;
   worth: number;
   share: number;
-  /** Worth now + returned − put in, before fees, wages and expenses. */
+  /** Worth now + returned − put in. Only costs paid from the fund itself are already in it. */
   gain: number;
 }
 
@@ -62,6 +64,8 @@ export interface Investments {
     /** What's left of backers' fees after wages, when it goes to them. */
     feeIncome: number;
     net: number;
+    /** Costs paid out of funds: already off what the funds are worth, and counted in the costs above. */
+    fromStack: number;
     /** Costs they haven't paid yet. */
     owes: number;
   };
@@ -100,8 +104,10 @@ export function investmentsOf(person: { id: string; name: string; aliases?: stri
   let worth = zero;
   let result = zero;
   let expenses = zero;
+  let fromStack = zero;
+  const stackPaid = new Set(fundEntries.filter((entry) => entry.kind === "pay").map((entry) => entry.session_id ?? ""));
   for (const [key, { name, entries }] of byTrip) {
-    const { summary, uncounted } = fundLedger(entries, fundSessions(sessions, name), paysNoCosts(feeOf));
+    const { summary, uncounted, paidByStake } = fundLedger(entries, fundSessions(sessions, name), paysNoCosts(feeOf));
     const me = summary.members.filter((m) => (person.id !== "" && m.key === person.id.toLowerCase()) || isMe(m.name));
     const mine = me.filter((m) => !m.contributed.isZero() || !m.units.isZero() || !m.refunded.isZero() || !m.shortfall.isZero());
     if (mine.length === 0) continue;
@@ -111,7 +117,10 @@ export function investmentsOf(person: { id: string; name: string; aliases?: stri
     putIn = putIn.plus(total((m) => m.contributed));
     returned = returned.plus(total((m) => m.refunded));
     worth = worth.plus(total((m) => m.dueBack));
-    result = result.plus(gain);
+    // Pay and fees taken from the fund are listed as costs below, so they're added back to the result here.
+    const taken = [...paidByStake.values()].reduce((sum, charges) => mine.reduce((all, m) => all.plus(charges.get(m.key) ?? 0), sum), zero);
+    fromStack = fromStack.plus(taken);
+    result = result.plus(gain).plus(taken);
     funds.push({
       trip: name,
       putIn: cents(total((m) => m.contributed)),
@@ -168,6 +177,7 @@ export function investmentsOf(person: { id: string; name: string; aliases?: stri
       hours: open || hours === null ? null : hours.toNumber(),
       cost: cents(cost),
       costPaid: mySlips.every((slip) => Boolean(slip.paidAt)),
+      fromStack: stackPaid.has(session.session_id),
     });
   }
   for (const item of reimbursements) {
@@ -194,6 +204,7 @@ export function investmentsOf(person: { id: string; name: string; aliases?: stri
       expenses: cents(expenses),
       feeIncome: cents(feeIncome),
       net: cents(result.minus(sessionCosts).minus(expenses).plus(feeIncome)),
+      fromStack: cents(fromStack),
       owes: cents(owes),
     },
   };
