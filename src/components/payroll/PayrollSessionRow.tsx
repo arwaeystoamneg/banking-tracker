@@ -13,18 +13,21 @@ import type { Session } from "@/lib/validation/schemas";
 import { useCurrentUser } from "@/components/providers/AuthProvider";
 import { isSessionOpen } from "@/lib/sessionHelpers";
 import { sameIdentity } from "@/lib/auth/permissions";
-import { paySlips, UNASSIGNED } from "@/lib/backing";
+import { useBackerFees } from "@/hooks/useBackerFees";
+import { sessionSlips } from "@/lib/backerFees";
+import { UNASSIGNED } from "@/lib/backing";
 import { slipPatch } from "@/components/payroll/slips";
 
 export function PayrollSessionRow({ session, canMark, pay }: { session: Session; canMark: boolean; pay?: Decimal | null }) {
   const { update } = useSessions();
   const user = useCurrentUser();
+  const { feeOf } = useBackerFees();
   const [saving, setSaving] = useState(false);
   const [slipError, setSlipError] = useState("");
   const paid = session.payroll_paid_at !== "";
   const open = isSessionOpen(session);
   // One slip per backer; only shown once the session has a split (an unassigned one is just the session).
-  const slips = !open && pay && session.backing ? paySlips(session, pay) : [];
+  const slips = !open && pay && session.backing ? sessionSlips(session, pay, sessionHours(session), feeOf) : [];
 
   async function toggleSlip(name: string, slipPaid: boolean) {
     setSaving(true);
@@ -105,7 +108,7 @@ export function PayrollSessionRow({ session, canMark, pay }: { session: Session;
                   slipPaid ? "border-emerald-500/50 text-emerald-400" : "border-border text-amber-400"
                 } ${mayToggle ? "active:bg-surface-raised" : "cursor-default"}`}
               >
-                {slip.name} {formatMoney(slip.amount)} {slipPaid ? "✓" : ""}
+                {slip.name} {formatMoney(slip.amount)}{slip.fee ? " fee" : ""} {slipPaid ? "✓" : ""}
               </button>
             );
           })}

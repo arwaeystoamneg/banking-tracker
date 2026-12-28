@@ -5,6 +5,8 @@ import { ConflictError, NotFoundError, type CrudRepository } from "@/lib/reposit
 import type { Repositories } from "@/lib/repositories/types";
 import type { TeamMember } from "@/lib/auth/types";
 import type { Reimbursement, Session } from "@/lib/validation/schemas";
+import { listBackerFees } from "@/lib/backerFeeStore";
+import { expenseBacking, feesOf, paysNoCosts, type FeeOf } from "@/lib/backerFees";
 import { reimbursementTrip } from "@/lib/reimbursementTrip";
 import { normalizeBacking, parseBacking } from "@/lib/backing";
 import {
@@ -180,8 +182,9 @@ export function fundBackingFor(
   entries: FundEntry[],
   sessions: Session[],
   team: TeamMember[],
+  feeOf: FeeOf,
 ): Map<string, string> {
-  const { snapshots } = fundLedger(entries, fundSessions(sessions, trip));
+  const { snapshots } = fundLedger(entries, fundSessions(sessions, trip), paysNoCosts(feeOf));
   const spell = backerSpeller(sessions, team);
   const out = new Map<string, string>();
   for (const [id, shares] of snapshots) {
@@ -196,15 +199,15 @@ function anySlipPaid(session: Session): boolean {
   return Boolean(session.payroll_paid_at || session.backer_paid?.trim());
 }
 
-/** The trip's backer split on a date: the fund's owners if it backs the trip and has any, else the split all its sessions share. */
-function tripBackingOn(trip: string, date: string, record: TripRecord | null, entries: FundEntry[], sessions: Session[], team: TeamMember[]): string {
+/** Who pays an expense of the trip on a date: its owners who aren't on a fee. The fund's owners if it backs the trip and has any, else the split all its sessions share. */
+function tripBackingOn(trip: string, date: string, record: TripRecord | null, entries: FundEntry[], sessions: Session[], team: TeamMember[], feeOf: FeeOf): string {
   if (record?.fund_backs) {
     const probe = { session_id: "__probe__", date, time_in: "23:59", trip, buy_in: 0, buy_out: null } as unknown as Session;
-    const fromFund = fundBackingFor(trip, entries, [...sessions, probe], team).get("__probe__");
-    if (fromFund) return fromFund;
+    const fromFund = fundBackingFor(trip, entries, [...sessions, probe], team, feeOf).get("__probe__");
+    if (fromFund) return expenseBacking(fromFund, date, feeOf);
   }
   const splits = new Set(sessions.filter((session) => tripKey(session.trip ?? "") === tripKey(trip)).map((session) => session.backing ?? ""));
-  return splits.size === 1 ? [...splits][0] : "";
+  return splits.size === 1 ? expenseBacking([...splits][0], date, feeOf) : "";
 }
 
 /** Saves many backer splits, in one write where the store can. A row someone changed meanwhile is skipped, not fatal. */
@@ -233,11 +236,12 @@ async function saveBackings(
  */
 export async function applyFundBacking(trip: string, repos: Repositories, team: TeamMember[]): Promise<{ updated: number; skippedPaid: number; reimbursements: number; missed: number }> {
   const record = await getTripRecord(trip);
-  const [entries, sessions, reimbursements] = await Promise.all([listFundEntries(trip), repos.sessions.list(), repos.reimbursements.list()]);
+  const [entries, sessions, reimbursements, fees] = await Promise.all([listFundEntries(trip), repos.sessions.list(), repos.reimbursements.list(), listBackerFees()]);
+  const feeOf = feesOf(fees);
   const sessionEdits: { id: string; patch: { backing: string }; expectedVersion: number }[] = [];
   let skippedPaid = 0;
   if (record?.fund_backs) {
-    const wanted = fundBackingFor(trip, entries, sessions, team);
+    const wanted = fundBackingFor(trip, entries, sessions, team, feeOf);
     for (const session of sessions) {
       const backing = wanted.get(session.session_id);
       if (!backing || tripKey(session.trip ?? "") !== tripKey(trip)) continue;
@@ -256,7 +260,7 @@ export async function applyFundBacking(trip: string, repos: Repositories, team: 
   for (const item of reimbursements) {
     // A reimbursement someone has already paid part of keeps its split.
     if (item.status !== "owed" || item.backer_paid?.trim() || tripKey(reimbursementTrip(item, current)) !== tripKey(trip)) continue;
-    const backing = tripBackingOn(trip, item.date, record, entries, current, team);
+    const backing = tripBackingOn(trip, item.date, record, entries, current, team, feeOf);
     if (!backing || backing === item.backing) continue;
     reimbursementEdits.push({ id: item.reimbursement_id, patch: { backing }, expectedVersion: item._row_version });
   }
@@ -273,8 +277,8 @@ export async function tripBackingForReimbursement(
 ): Promise<string> {
   const trip = reimbursementTrip(item, sessions);
   if (!trip) return "";
-  const [record, entries] = await Promise.all([getTripRecord(trip), listFundEntries(trip)]);
-  return tripBackingOn(trip, item.date, record, entries, sessions, team);
+  const [record, entries, fees] = await Promise.all([getTripRecord(trip), listFundEntries(trip), listBackerFees()]);
+  return tripBackingOn(trip, item.date, record, entries, sessions, team, feesOf(fees));
 }
 
 /**
@@ -284,7 +288,7 @@ export async function tripBackingForReimbursement(
 export async function fundBackingForNewSession(trip: string, session: { session_id: string; date: string; time_in: string }, sessions: Session[], team: TeamMember[]): Promise<string> {
   const record = await getTripRecord(trip);
   if (!record?.fund_backs) return "";
-  const entries = await listFundEntries(trip);
+  const [entries, fees] = await Promise.all([listFundEntries(trip), listBackerFees()]);
   const probe = { ...session, trip, buy_in: 0, buy_out: null } as unknown as Session;
-  return fundBackingFor(trip, entries, [...sessions, probe], team).get(session.session_id) ?? "";
+  return fundBackingFor(trip, entries, [...sessions, probe], team, feesOf(fees)).get(session.session_id) ?? "";
 }

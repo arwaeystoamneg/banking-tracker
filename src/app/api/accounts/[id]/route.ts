@@ -5,12 +5,13 @@ import { AuthorizationError, InputError, requireCurrentUser } from "@/lib/auth/s
 import { canApproveAccounts, canManageAdmins } from "@/lib/auth/permissions";
 import { reservedIdentities } from "@/lib/auth/accounts";
 import { decideRegisteredAccount, findRegisteredAccount, RegistrationError, toAccountRequest } from "@/lib/auth/registered";
+import { syncFeeWithRole } from "@/lib/backerFeeStore";
 import { NotFoundError } from "@/lib/repositories/types";
 
 export const dynamic = "force-dynamic";
 
 const decisionSchema = z.object({
-  decision: z.enum(["approve", "approve_employee", "decline"]),
+  decision: z.enum(["approve", "approve_employee", "approve_backer", "decline"]),
 });
 
 /**
@@ -31,11 +32,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       id,
       decision === "decline"
         ? { status: "declined" }
-        : { status: "approved", role: decision === "approve_employee" ? "employee" : "individual" },
+        : { status: "approved", role: decision === "approve_employee" ? "employee" : decision === "approve_backer" ? "backer" : "individual" },
       user.name,
       reservedIdentities(),
     );
     if (!updated) throw new NotFoundError("Accounts", id);
+    if (decision === "approve_backer") await syncFeeWithRole({ id: updated.account_id, name: updated.name }, true, user.name);
     return NextResponse.json(toAccountRequest(updated));
   } catch (err) {
     if (err instanceof RegistrationError) return apiError(new InputError("Someone else already has that name"));

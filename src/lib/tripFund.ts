@@ -231,13 +231,18 @@ function ledgerEvents(entries: FundEntry[], sessions: FundSession[]): LedgerEven
   ].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 }
 
+/** True when this fund member doesn't pay the trip's costs on that date. */
+export type PaysNoCosts = (member: { key: string; name: string }, date: string) => boolean;
+
 /**
  * Walks the fund in time order. Money comes in by buying units at the fund's current value per unit, so
  * someone who joins after a winning (or losing) stretch owns only their fair part from then on, and session
  * results change what every unit is worth. See ledgerEvents for the order within a day.
+ * `paysNoCosts` names the owners who don't pay the trip's costs (backers on a fee): costs then come out of the
+ * others' units, so theirs keep their value.
  * Returns the end state and each session's ownership snapshot (who owned what when it started).
  */
-export function fundLedger(entries: FundEntry[], sessions: FundSession[] = []) {
+export function fundLedger(entries: FundEntry[], sessions: FundSession[] = [], paysNoCosts: PaysNoCosts = () => false) {
   const zero = d(0);
   const members = new Map<string, { name: string; pledged: Decimal; contributed: Decimal; refunded: Decimal; covered: Decimal; units: Decimal; shortfall: Decimal }>();
   const categories = new Map<string, Decimal>();
@@ -276,6 +281,24 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = []) {
           .filter(([, m]) => m.units.greaterThan(0))
           .map(([key, m]) => ({ key, name: m.name, pct: m.units.dividedBy(units).times(100).toNumber() }))
       : [];
+
+  /** The owners who pay a cost dated `date`, when only some do; null when everyone pays (or nobody would). */
+  const costPayers = (date: string) => {
+    const owners = [...members.entries()].filter(([, m]) => m.units.greaterThan(0));
+    const paying = owners.filter(([key, m]) => !paysNoCosts({ key, name: m.name }, date));
+    if (paying.length === 0 || paying.length === owners.length) return null;
+    return { paying, units: paying.reduce((sum, [, m]) => sum.plus(m.units), zero) };
+  };
+  /** Takes a cost out of the paying owners' units at today's price. False (nothing done) if theirs aren't worth it. */
+  const chargePayers = (payers: NonNullable<ReturnType<typeof costPayers>>, amount: Decimal): boolean => {
+    const price = unitValue();
+    if (!price.greaterThan(0) || !payers.units.times(price).greaterThan(amount)) return false;
+    const sold = amount.dividedBy(price);
+    for (const [, m] of payers.paying) m.units = m.units.minus(sold.times(m.units).dividedBy(payers.units));
+    units = units.minus(sold);
+    value = value.minus(amount);
+    return true;
+  };
 
   for (const event of ledgerEvents(confirmed, sessions)) {
     if ("session" in event) {
@@ -346,9 +369,19 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = []) {
           uncounted.add(entry.entry_id);
           break;
         }
-        charged.set(entry.entry_id, shares());
-        // The cost lowers what every unit is worth; whoever paid it gets the same money back as units at that price.
+        const payers = costPayers(entry.date);
+        const bearers = payers
+          ? payers.paying.map(([key, m]) => ({ key, name: m.name, pct: m.units.dividedBy(payers.units).times(100).toNumber() }))
+          : shares();
+        if (payers && !chargePayers(payers, amount)) {
+          uncounted.add(entry.entry_id);
+          break;
+        }
+        charged.set(entry.entry_id, bearers);
+        // The cost lowers what every unit is worth (or was taken from the paying owners' units just now); whoever paid
+        // it gets the same money back as units at that price.
         const lowered = left.dividedBy(units);
+        value = left.plus(amount);
         // Sharing the same reimbursement again (another newcomer) hands on money already in the fund's sums, so only
         // the part not shared before is new spending from someone's pocket.
         const before = (entry.reimbursement_id && sharedSoFar.get(entry.reimbursement_id)) || zero;
@@ -367,7 +400,8 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = []) {
         break;
       }
       case "payout": {
-        value = value.minus(amount);
+        const payers = entry.category === "Bankroll" ? null : costPayers(entry.date);
+        if (!payers || !chargePayers(payers, amount)) value = value.minus(amount);
         totals.paidOut = totals.paidOut.plus(amount);
         const category = entry.category || "Other";
         categories.set(category, (categories.get(category) ?? zero).plus(amount));

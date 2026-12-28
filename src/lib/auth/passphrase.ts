@@ -118,6 +118,7 @@ export async function verifyAuthToken(token: string | undefined | null): Promise
       (value.role !== "admin" &&
         value.role !== "individual" &&
         value.role !== "employee" &&
+        value.role !== "backer" &&
         value.role !== "demo") ||
       typeof value.userId !== "string" ||
       !value.userId ||

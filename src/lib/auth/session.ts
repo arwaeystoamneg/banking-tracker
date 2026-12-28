@@ -2,7 +2,7 @@ import "server-only";
 
 import { cookies, headers } from "next/headers";
 import { AUTH_COOKIE_NAME, verifyAuthToken } from "@/lib/auth/passphrase";
-import { isConfiguredAccountRole, type AuthUser } from "@/lib/auth/types";
+import { isAccountRole, isBackerRole, type AuthUser } from "@/lib/auth/types";
 import { currentRegisteredUser, isCurrentAccountSession } from "@/lib/auth/accounts";
 import { withAdminStatus } from "@/lib/auth/admins";
 import { withRank } from "@/lib/auth/ranks";
@@ -48,7 +48,7 @@ export async function getCurrentUser(): Promise<AuthUser | null> {
     return registered ? withRankAndAdmin(registered) : null;
   }
 
-  if (isConfiguredAccountRole(user.role) && !(await isCurrentAccountSession(user))) return null;
+  if (isAccountRole(user.role) && !(await isCurrentAccountSession(user))) return null;
   // The shared admin login no longer exists; an old cookie from it is signed out.
   if (user.role === "admin") return null;
 
@@ -62,7 +62,11 @@ async function withRankAndAdmin(user: AuthUser): Promise<AuthUser> {
   return ranked.frozen ? ranked : withAdminStatus(ranked);
 }
 
-export async function requireCurrentUser(): Promise<AuthUser> {
+/**
+ * The signed-in person, for API routes. Backers are refused everywhere except routes that pass `allowBackers`, which
+ * must only ever return that backer's own figures.
+ */
+export async function requireCurrentUser({ allowBackers = false }: { allowBackers?: boolean } = {}): Promise<AuthUser> {
   const user = await getCurrentUser();
   if (!user) throw new AuthenticationError();
   // The page was opened by another account than the one now signed in. Requests that don't say are taken as they are.
@@ -70,5 +74,6 @@ export async function requireCurrentUser(): Promise<AuthUser> {
   if (claimed && claimed !== encodeURIComponent(user.userId)) throw new AuthenticationError();
   // Frozen: signed in, but every data and admin API refuses them. Their rows are untouched.
   if (user.frozen) throw new FrozenError();
+  if (isBackerRole(user) && !allowBackers) throw new AuthorizationError("Backers can only see their own investments");
   return user;
 }

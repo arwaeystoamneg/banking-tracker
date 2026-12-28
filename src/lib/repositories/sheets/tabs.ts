@@ -388,6 +388,16 @@ export const TRIP_FUND_TAB: TabConfig = {
   booleanFields: [],
 };
 
+/** What each backer pays per hour of play, dated. Server-only. See src/lib/backerFees.ts. */
+export const BACKER_FEES_TAB: TabConfig = {
+  tabName: "BackerFees",
+  idField: "fee_id",
+  headers: ["fee_id", "person_id", "person", "from_date", "fee_per_hour", "set_by", "set_at", "_row_version"],
+  numberFields: ["_row_version"],
+  nullableNumberFields: ["fee_per_hour"],
+  booleanFields: [],
+};
+
 export const ALL_TABS = [
   GAMES_TAB,
   SIDEBETS_TAB,
@@ -408,4 +418,5 @@ export const ALL_TABS = [
   RANKS_TAB,
   TRIPS_TAB,
   TRIP_FUND_TAB,
+  BACKER_FEES_TAB,
 ];

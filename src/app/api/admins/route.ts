@@ -5,6 +5,7 @@ import { AuthorizationError, InputError, requireCurrentUser } from "@/lib/auth/s
 import { canManageAdmins } from "@/lib/auth/permissions";
 import { listTeamMembers } from "@/lib/auth/accounts";
 import { grantAdmin, listAdminIds, revokeAdmin } from "@/lib/auth/admins";
+import { syncFeeWithRole } from "@/lib/backerFeeStore";
 import { listRanks, setRank } from "@/lib/auth/ranks";
 import { CONFIGURED_ACCOUNT_ROLES, OWNER_ACCOUNT_ID } from "@/lib/auth/types";
 
@@ -48,6 +49,11 @@ export async function POST(request: NextRequest) {
     const target = (await listTeamMembers()).find((member) => member.id === id.trim().toLowerCase());
     if (!target) throw new InputError("No account with that id");
     if (target.id === OWNER_ACCOUNT_ID) throw new InputError("Ray's rank can't change");
+    const willBeBacker = (role ?? target.role) === "backer";
+    if (admin === true && willBeBacker) throw new InputError("A backer can't be an admin. Make them a partner first.");
+    // The fee first: if it can't be saved, they stay as they were instead of becoming a backer with no fee.
+    if (role !== undefined) await syncFeeWithRole(target, role === "backer", user.name);
+    if (role === "backer") await revokeAdmin(target.id);
     if (admin === true) await grantAdmin(target.id, target.name, user.name);
     if (admin === false) await revokeAdmin(target.id);
     if (role !== undefined || frozen !== undefined) {

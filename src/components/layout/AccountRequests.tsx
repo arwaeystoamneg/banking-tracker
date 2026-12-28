@@ -7,11 +7,11 @@ interface AccountRequest {
   id: string;
   name: string;
   status: "pending" | "approved" | "declined";
-  role: "individual" | "employee";
+  role: "individual" | "employee" | "backer";
   requestedAt: string;
 }
 
-type Decision = "approve" | "approve_employee" | "decline";
+type Decision = "approve" | "approve_employee" | "approve_backer" | "decline";
 
 /**
  * Ray/admin only: people who created an account on the login page and are waiting to be let in.
@@ -84,6 +84,14 @@ export function AccountRequests() {
                 className="h-10 rounded-xl border border-border bg-surface-raised px-3 font-semibold text-foreground active:bg-neutral-800 disabled:opacity-50"
               >
                 Approve as employee
+              </button>
+              <button
+                type="button"
+                disabled={busy === account.id}
+                onClick={() => void decide(account.id, "approve_backer")}
+                className="h-10 rounded-xl border border-border bg-surface-raised px-3 font-semibold text-foreground active:bg-neutral-800 disabled:opacity-50"
+              >
+                Approve as backer
               </button>
               <button
                 type="button"

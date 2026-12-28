@@ -2,6 +2,8 @@
 
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { useBackerFees } from "@/hooks/useBackerFees";
+import { paysNoCosts } from "@/lib/backerFees";
 import { SharedCostForm, usePaidCosts } from "@/components/trips/SharedCostForm";
 import { Chip } from "@/components/ui/Chip";
 import { Input } from "@/components/ui/Input";
@@ -45,10 +47,11 @@ export function TripFund({ trip }: { trip: string }) {
   const canEdit = canMarkPayrollPaid(user);
   const { entries, isLoading, error, add, confirm, remove, applyBacking } = useTripFund(trip);
   const { sessions } = useSessions();
+  const { feeOf } = useBackerFees();
   const { startedTrips, setFundBacks } = useStartedTrips();
   const record = startedTrips.find((candidate) => candidate.name.toLowerCase() === trip.toLowerCase());
   const tripSessions = useMemo(() => fundSessions(sessions, trip), [sessions, trip]);
-  const { summary, uncounted } = useMemo(() => fundLedger(entries, tripSessions), [entries, tripSessions]);
+  const { summary, uncounted } = useMemo(() => fundLedger(entries, tripSessions, paysNoCosts(feeOf)), [entries, tripSessions, feeOf]);
   const paidCosts = usePaidCosts(trip, entries);
   const toShare = paidCosts.find((cost) => cost.missing.length > 0);
   const history = useMemo(

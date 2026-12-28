@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 export interface RankedPerson {
   id: string;
   name: string;
-  role: "individual" | "employee";
+  role: "individual" | "employee" | "backer";
   admin: boolean;
   frozen: boolean;
   owner: boolean;
@@ -91,7 +91,7 @@ export function RankList() {
       });
       if (!response.ok) throw new Error(`Couldn't save (${response.status})`);
       queryClient.setQueryData<RankedPerson[]>(["ranks"], (current = []) =>
-        current.map((row) => (row.id === person.id ? { ...row, ...patch } : row)),
+        current.map((row) => (row.id === person.id ? { ...row, ...patch, ...(patch.role === "backer" ? { admin: false } : {}) } : row)),
       );
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -115,7 +115,7 @@ export function RankList() {
               <p className="shrink-0 text-xs text-muted">{person.owner ? "owner" : person.id}</p>
             </div>
             {person.owner ? null : (
-              <div className="grid grid-cols-[2fr_3fr] gap-2">
+              <div className="grid gap-2 sm:grid-cols-2">
                 <Segment
                   label={`${person.name}'s role`}
                   value={person.role}
@@ -124,6 +124,7 @@ export function RankList() {
                   options={[
                     { value: "individual", label: "Partner" },
                     { value: "employee", label: "Employee" },
+                    { value: "backer", label: "Backer" },
                   ]}
                 />
                 <Segment
@@ -133,7 +134,7 @@ export function RankList() {
                   onPick={(standing) => void change(person, standingChange(standing))}
                   options={[
                     { value: "member", label: "Member" },
-                    { value: "admin", label: "Admin" },
+                    ...(person.role === "backer" ? [] : [{ value: "admin" as const, label: "Admin" }]),
                     { value: "frozen", label: "Frozen", tone: "danger" },
                   ]}
                 />
@@ -144,7 +145,7 @@ export function RankList() {
       </ul>
       {error ? <p className="text-sm text-red-400">{error}</p> : null}
       <p className="text-xs text-muted">
-        Employees are on payroll. Admins can do everything you can except change ranks. Frozen people can sign in but
+        Employees are on payroll. Backers see only their own investments and pay an hourly fee (set it on the Investments page). Admins can do everything you can except change ranks. Frozen people can sign in but
         see nothing in the tracker; their sessions, pay and loans stay.
       </p>
     </div>

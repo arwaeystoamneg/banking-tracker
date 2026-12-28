@@ -98,7 +98,7 @@ Decisions already made — do not relitigate without asking:
   this outgrows three people.
 - **PWA, not native.** Web manifest + service worker, installed via Add to Home Screen. Avoids App Store
   review entirely, which matters because gambling-adjacent apps draw scrutiny even when they handle no money.
-- **Access control uses three roles.** (2026-12-07: the shared `APP_PASSPHRASE` "admin" login was removed at Ray's
+- **Access control uses roles.** (2026-12-07: the shared `APP_PASSPHRASE` "admin" login was removed at Ray's
   request; Ray's own account is the admin, and old shared-admin cookies are signed out. `APP_PASSPHRASE` may still
   be set for the import scripts' cookie minting, which therefore no longer authenticate.) Formerly: admin retained the shared `APP_PASSPHRASE` and could change all data.
   Environment-configured individual accounts can read all live data but mutate only their own games,
@@ -134,6 +134,20 @@ Decisions already made — do not relitigate without asking:
   phone's cached data and saved pages, keeping the unsent write queue), and `requireCurrentUser` refuses every API
   call with 403. A frozen account is never admin. Their rows, pay, loans and team listing are untouched. Ray can't be
   re-ranked or frozen. If the Ranks tab can't be read, everyone keeps their own role and nobody is frozen.
+
+- **Backers (added 2026-12-28).** A third account role, `backer` (Harry and Kevin): people who put money in but aren't on the
+  team. Set in Ranks (Ray) or "Approve as backer" on a sign-up. `isConfiguredAccountRole` means *teammate* (individual/employee) and
+  is false for backers, so every permission refuses them; `isAccountRole` is only for sign-in and rank checks. `requireCurrentUser()`
+  gives backers 403 unless the route passes `allowBackers` (only `/api/investments`, which returns the person's own figures; admins may ask
+  for anyone's). The `(app)` layout renders `BackerShell` (their investments, nothing else) on every page. A backer can't be an admin.
+  Fees: `BackerFees` tab (`fee_id · person_id · person · from_date · fee_per_hour · set_by · set_at`, `src/lib/backerFees.ts`), dated
+  rows so a change never rewrites earlier sessions; default $85/h; edited on /investments. The fee is by share (fee × hours × pct)
+  and replaces the backer's share of wages AND all expenses. `sessionSlips` = the slips with fees applied: the player's pay comes out of
+  the fee and the rest goes to `HOUSE` (Ray/Shiva 50/50). Overtime above the fee is covered by the non-fee owners. Expenses skip fee backers:
+  `expenseBacking` for trip-derived reimbursement splits, `paysNoCosts` in `fundLedger` for payouts (except Bankroll) and shared costs. A split
+  set by hand on a reimbursement is kept as set. Fees only apply to sessions of people on payroll.
+  Investments page (`/investments`, linked from Stats): `investmentsOf` in `src/lib/investments.ts`; a session on a trip whose fund the
+  person is in counts through the fund's value, others by share, so nothing counts twice.
 
 ### Environment
 

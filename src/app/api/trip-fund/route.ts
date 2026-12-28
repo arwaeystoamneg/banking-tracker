@@ -6,6 +6,8 @@ import { listTeamMembers } from "@/lib/auth/accounts";
 import type { TeamMember } from "@/lib/auth/types";
 import { canMarkPayrollPaid } from "@/lib/payroll";
 import { getRepositories } from "@/lib/repositories";
+import { listBackerFees } from "@/lib/backerFeeStore";
+import { feesOf, paysNoCosts } from "@/lib/backerFees";
 import { fundEntryCreateSchema, fundLedger, fundSessions, payerSplit, type FundEntry } from "@/lib/tripFund";
 import { addFundEntry, listFundEntries } from "@/lib/tripRecords";
 import { canSeeFunds, refreshFundBackingAfterSave } from "@/lib/api/tripFundAccess";
@@ -26,12 +28,12 @@ type NewEntry = z.output<typeof fundEntryCreateSchema>;
 
 /** A shared cost with its payers under their teammate names, refused if the fund couldn't charge it that day. */
 async function sharedCost(entry: NewEntry, id: string | undefined, team: TeamMember[]): Promise<NewEntry> {
-  const [entries, repos] = await Promise.all([listFundEntries(entry.trip), getRepositories()]);
+  const [entries, repos, fees] = await Promise.all([listFundEntries(entry.trip), getRepositories(), listBackerFees()]);
   const resolved: NewEntry = { ...entry, person: "", person_id: "", paid_by: payerSplit(entry.paid_by, entries, team) };
   // Sent again after a lost reply: it's already saved, so there's nothing to check.
   if (id && entries.some((existing) => existing.entry_id === id)) return resolved;
   const probe: FundEntry = { ...resolved, entry_id: "__new__", recorded_by: "", recorded_at: new Date().toISOString(), status: "", _row_version: 1 };
-  const { uncounted } = fundLedger([...entries, probe], fundSessions(await repos.sessions.list(), entry.trip));
+  const { uncounted } = fundLedger([...entries, probe], fundSessions(await repos.sessions.list(), entry.trip), paysNoCosts(feesOf(fees)));
   if (uncounted.has(probe.entry_id)) throw new InputError("The fund has to be worth more than this cost on that date, with someone already in it");
   return resolved;
 }

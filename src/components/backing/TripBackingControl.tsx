@@ -5,6 +5,8 @@ import { BackingEditor } from "@/components/backing/BackingEditor";
 import { useCurrentUser } from "@/components/providers/AuthProvider";
 import { useSessions } from "@/hooks/useSessions";
 import { useReimbursements } from "@/hooks/useReimbursements";
+import { useBackerFees } from "@/hooks/useBackerFees";
+import { expenseBacking } from "@/lib/backerFees";
 import { canMarkPayrollPaid } from "@/lib/payroll";
 import { describeBacking } from "@/lib/backing";
 import type { Session } from "@/lib/validation/schemas";
@@ -17,12 +19,16 @@ export function TripBackingControl({ sessions }: { sessions: Session[] }) {
   const user = useCurrentUser();
   const { update: updateSession } = useSessions();
   const { reimbursements, update: updateReimbursement } = useReimbursements();
+  const { feeOf } = useBackerFees();
   const [message, setMessage] = useState("");
   if (!canMarkPayrollPaid(user) || sessions.length === 0) return null;
 
   const ids = new Set(sessions.map((session) => session.session_id));
   const linked = reimbursements.filter((row) => row.session_id && ids.has(row.session_id));
-  const splits = new Set([...sessions.map((session) => session.backing), ...linked.map((row) => row.backing)]);
+  // Backers on a fee don't pay expenses, so a reimbursement's split can rightly differ from its session's.
+  const sessionSplits = new Set(sessions.map((session) => session.backing));
+  const only = sessionSplits.size === 1 ? [...sessionSplits][0] : null;
+  const splits = new Set([...sessionSplits, ...linked.filter((row) => only === null || row.backing !== expenseBacking(only, row.date, feeOf)).map((row) => row.backing)]);
   const shared = splits.size === 1 ? [...splits][0] : "";
 
   async function apply(backing: string) {
@@ -37,9 +43,10 @@ export function TripBackingControl({ sessions }: { sessions: Session[] }) {
       }
     }
     for (const row of linked) {
-      if (row.backing === backing) continue;
+      const split = expenseBacking(backing, row.date, feeOf);
+      if (row.backing === split) continue;
       try {
-        await updateReimbursement(row.reimbursement_id, { backing }, row._row_version);
+        await updateReimbursement(row.reimbursement_id, { backing: split }, row._row_version);
       } catch {
         failed += 1;
       }

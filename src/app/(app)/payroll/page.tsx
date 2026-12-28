@@ -8,7 +8,9 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { d, formatMoney, parseMoneyInput, type Decimal } from "@/lib/decimal";
 import { useReimbursements } from "@/hooks/useReimbursements";
-import { paySlips, reimbursementSlips, sortedTotals, UNASSIGNED } from "@/lib/backing";
+import { useBackerFees } from "@/hooks/useBackerFees";
+import { sessionSlips } from "@/lib/backerFees";
+import { reimbursementSlips, sortedTotals, UNASSIGNED } from "@/lib/backing";
 import { BackerSlips, type BackerRow } from "@/components/payroll/BackerSlips";
 import { ratesFor, sessionPay, totalPay, type PayRates } from "@/lib/overtime";
 import type { PayrollMember } from "@/lib/validation/schemas";
@@ -34,6 +36,7 @@ export default function PayrollPage() {
   const { sessions, isLoading } = useSessions();
   const { payrollMembers } = usePayrollMembers();
   const canMark = canMarkPayrollPaid(user);
+  const { feeOf, missing: feesMissing } = useBackerFees();
 
   const employees = useMemo(() => {
     const all = payrollPeople(team, payrollMembers);
@@ -76,13 +79,13 @@ export default function PayrollPage() {
       for (const session of [...summary.unpaid, ...summary.paid]) {
         const pay = sessionPay(session, rates);
         if (!pay) continue;
-        for (const slip of paySlips(session, pay)) {
+        for (const slip of sessionSlips(session, pay, sessionHours(session), feeOf)) {
           const row = rowOf(slip.name);
           if (slip.paidAt) {
             if (paidWindow.contains(session.date)) row.paid = row.paid.plus(slip.amount);
           } else {
             row.wages = row.wages.plus(slip.amount);
-            row.slips.push({ session, employee: summary.employee.name, amount: slip.amount });
+            row.slips.push({ session, employee: summary.employee.name, amount: slip.amount, toPlayer: slip.toPlayer, toHouse: slip.toHouse, fee: slip.fee });
           }
         }
       }
@@ -98,7 +101,7 @@ export default function PayrollPage() {
     }
     const order = sortedTotals(new Map([...rows.values()].map((row) => [row.name, row.wages.plus(row.owedBack).plus(row.paid)])));
     return order.map(({ name }) => rows.get(name)!);
-  }, [summaries, payrollMembers, paidWindow, reimbursements]);
+  }, [summaries, payrollMembers, paidWindow, reimbursements, feeOf]);
 
   return (
     <main className="mx-auto max-w-lg space-y-4 px-4 pt-4 pb-8">
@@ -123,6 +126,7 @@ export default function PayrollPage() {
               <BackerSlips key={row.name} row={row} canMark={canMark} paidLabel={paidWindow.isAll ? "paid" : "paid in window"} />
             ))}
           </div>
+          {feesMissing ? <p className="text-xs text-red-400">Couldn&apos;t load backer fees, so backers on a fee show their share of pay instead. Reload with a connection.</p> : null}
           {byBacker.some((row) => row.name === UNASSIGNED) ? (
             <p className="text-xs text-amber-400">Unassigned = sessions or reimbursements with no backer split yet.</p>
           ) : null}
@@ -290,6 +294,7 @@ function EmployeeCard({
   inPaidWindow: (date: string) => boolean;
 }) {
   const { update } = useSessions();
+  const { feeOf } = useBackerFees();
   const [editingRates, setEditingRates] = useState(false);
   const unpaidPay = totalPay(summary.unpaid, rates);
   // Who pays this person's unpaid wages, by each session's backers.
@@ -298,8 +303,8 @@ function EmployeeCard({
     for (const session of summary.unpaid) {
       const pay = sessionPay(session, rates);
       if (!pay) continue;
-      for (const slip of paySlips(session, pay)) {
-        if (!slip.paidAt) totals.set(slip.name, (totals.get(slip.name) ?? d(0)).plus(slip.amount));
+      for (const slip of sessionSlips(session, pay, sessionHours(session), feeOf)) {
+        if (!slip.paidAt) totals.set(slip.name, (totals.get(slip.name) ?? d(0)).plus(slip.toPlayer));
       }
     }
     return sortedTotals(totals);

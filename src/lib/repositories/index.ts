@@ -46,5 +46,7 @@ export async function getRepositories(): Promise<Repositories> {
 
 export async function getRepositoriesForUser(user: AuthUser): Promise<Repositories> {
   if (user.role === "demo") return getDemoRepositories();
+  // requireCurrentUser already refuses them; this keeps a route that forgets to check from handing over everything.
+  if (user.role === "backer") throw new Error("Backers have no access to the team's data");
   return createAuthorizedRepositories(await getRepositories(), user, await listTeamMembers());
 }

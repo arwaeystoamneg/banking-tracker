@@ -6,7 +6,7 @@ import { z } from "zod";
 import {
   AuthConfigError,
   CONFIGURED_ACCOUNT_ROLES,
-  isConfiguredAccountRole,
+  isAccountRole,
   type AuthUser,
   type TeamMember,
 } from "@/lib/auth/types";
@@ -222,7 +222,7 @@ export async function authenticateAccount(username: string, password: string): P
  * APP_USERS_JSON therefore takes effect on the next request rather than at the next login.
  */
 export async function isCurrentAccountSession(user: AuthUser): Promise<boolean> {
-  if (!isConfiguredAccountRole(user.role) || !user.accountVersion) return false;
+  if (!isAccountRole(user.role) || !user.accountVersion) return false;
   const account = configuredAccounts().find((candidate) => candidate.id.toLowerCase() === user.userId);
   return Boolean(
     account &&

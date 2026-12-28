@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { CrudRepository } from "@/lib/repositories/types";
 import {
   CONFIGURED_ACCOUNT_ROLES,
-  isConfiguredAccountRole,
+  isAccountRole,
   isOwner,
   OWNER_ACCOUNT_ID,
   type AuthUser,
@@ -41,6 +41,7 @@ const globalForRanks = globalThis as unknown as { __ranksStore?: RanksStore; __r
 
 export function setRanksStoreForTests(store: RanksStore | undefined): void {
   globalForRanks.__ranksTest = store;
+  lastRanks = new Map();
 }
 
 async function store(): Promise<RanksStore> {
@@ -79,19 +80,23 @@ export async function listRanks(): Promise<Map<string, Rank>> {
   return new Map((await (await store()).list()).map((rank) => [normalize(rank.account_id), rank]));
 }
 
-/** Ranks, or none when the tab can't be read: a failed read never changes anyone's role or blocks logging. */
+let lastRanks = new Map<string, Rank>();
+
+/** Ranks, or the last ones read (none on a new server) when the tab can't be read: a failed read never changes anyone's role or blocks logging. */
 async function ranksOrEmpty(): Promise<Map<string, Rank>> {
   try {
-    return await listRanks();
+    lastRanks = await listRanks();
+    return lastRanks;
   } catch (error) {
-    console.error("Could not read ranks; using each account's own role", error);
-    return new Map();
+    // The last ranks this server read, so a failed read doesn't hand a backer or a frozen person their old access.
+    console.error("Could not read ranks; using the last ones read", error);
+    return lastRanks;
   }
 }
 
 /** Applies Ray's rank to a signed-in person. Never to Ray, the shared admin login, the demo or a pending sign-up. */
 export async function withRank(user: AuthUser): Promise<AuthUser> {
-  if (!isConfiguredAccountRole(user.role) || user.pending || isOwner(user)) return user;
+  if (!isAccountRole(user.role) || user.pending || isOwner(user)) return user;
   const rank = (await ranksOrEmpty()).get(normalize(user.userId));
   if (!rank) return user;
   return {

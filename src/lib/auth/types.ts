@@ -1,11 +1,25 @@
-export type AuthRole = "admin" | "individual" | "employee" | "demo";
+export type AuthRole = "admin" | "individual" | "employee" | "backer" | "demo";
 
 /** Roles that come from APP_USERS_JSON rather than the shared passphrase or the demo login. */
-export const CONFIGURED_ACCOUNT_ROLES = ["individual", "employee"] as const;
+export const CONFIGURED_ACCOUNT_ROLES = ["individual", "employee", "backer"] as const;
 export type ConfiguredAccountRole = (typeof CONFIGURED_ACCOUNT_ROLES)[number];
 
-export function isConfiguredAccountRole(role: AuthRole): role is ConfiguredAccountRole {
+/** Any real person's account, backers included. For sign-in and rank checks only; permissions use isConfiguredAccountRole. */
+export function isAccountRole(role: AuthRole): role is ConfiguredAccountRole {
+  return (CONFIGURED_ACCOUNT_ROLES as readonly string[]).includes(role);
+}
+
+/**
+ * A teammate: partner or employee. Every permission check uses this, so a backer, who only ever sees their own
+ * investments, is refused unless something lets them in by name.
+ */
+export function isConfiguredAccountRole(role: AuthRole): role is "individual" | "employee" {
   return role === "individual" || role === "employee";
+}
+
+/** Puts money in but isn't on the team: sees only the sessions and funds they have a stake in. */
+export function isBackerRole(user: AuthUser): boolean {
+  return user.role === "backer";
 }
 
 export class AuthConfigError extends Error {

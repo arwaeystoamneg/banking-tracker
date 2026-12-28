@@ -18,6 +18,7 @@ import {
   sessionSchema,
   sidebetSchema,
 } from "@/lib/validation/schemas";
+import { backerFeeSchema } from "@/lib/backerFees";
 import { fundEntrySchema, tripRecordSchema } from "@/lib/tripFund";
 import { apiError } from "@/lib/api/respond";
 import { AuthorizationError, requireCurrentUser } from "@/lib/auth/session";
@@ -42,6 +43,7 @@ const snapshotSchema = z.object({
   // Absent from snapshots taken before 2026-12-26; the current ones are then kept.
   trips: z.array(tripRecordSchema).optional(),
   tripFund: z.array(fundEntrySchema).optional(),
+  backerFees: z.array(backerFeeSchema).optional(),
 });
 
 /**
@@ -64,7 +66,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const snapshot = snapshotSchema.parse(body);
     // Snapshots never contain sign-ups (password hashes aren't exported), so keep the ones already here.
-    replaceMockStore({ ...snapshot, accounts: getMockStore().accounts, admins: getMockStore().admins, ranks: getMockStore().ranks, trips: snapshot.trips ?? getMockStore().trips, tripFund: snapshot.tripFund ?? getMockStore().tripFund });
+    replaceMockStore({ ...snapshot, accounts: getMockStore().accounts, admins: getMockStore().admins, ranks: getMockStore().ranks, trips: snapshot.trips ?? getMockStore().trips, tripFund: snapshot.tripFund ?? getMockStore().tripFund, backerFees: snapshot.backerFees ?? getMockStore().backerFees });
     return NextResponse.json({ ok: true });
   } catch (err) {
     return apiError(err);

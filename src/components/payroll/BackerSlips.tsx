@@ -16,6 +16,20 @@ export interface BackerSlip {
   session: Session;
   employee: string;
   amount: Decimal;
+  /** The part that is the player's pay, and what's left of an hourly fee for each person it goes to. */
+  toPlayer: Decimal;
+  toHouse: { name: string; amount: Decimal }[];
+  fee: Decimal | null;
+}
+
+/** Who a backer on an hourly fee sends it to: each player their pay, and the rest to Ray and Shiva. Empty without a fee. */
+export function feePayees(slips: BackerSlip[]): { name: string; amount: Decimal }[] {
+  if (!slips.some((slip) => slip.fee)) return [];
+  const totals = new Map<string, Decimal>();
+  const add = (name: string, amount: Decimal) => totals.set(name, (totals.get(name) ?? d(0)).plus(amount));
+  for (const slip of slips) add(slip.employee, slip.toPlayer);
+  for (const slip of slips) for (const part of slip.toHouse) add(part.name, part.amount);
+  return [...totals].map(([name, amount]) => ({ name, amount })).filter((row) => !row.amount.isZero());
 }
 
 export interface BackerRow {
@@ -35,7 +49,9 @@ export interface BackerRow {
 export function slipText(row: BackerRow): string {
   const byEmployee = new Map<string, BackerSlip[]>();
   for (const slip of row.slips) byEmployee.set(slip.employee, [...(byEmployee.get(slip.employee) ?? []), slip]);
-  const lines = [`Pay slip · ${row.name}`, `Owes ${formatMoney(row.wages)} in wages for ${row.slips.length} session${row.slips.length === 1 ? "" : "s"}`];
+  const payees = feePayees(row.slips);
+  const lines = [`Pay slip · ${row.name}`, `Owes ${formatMoney(row.wages)} in ${payees.length ? "fees" : "wages"} for ${row.slips.length} session${row.slips.length === 1 ? "" : "s"}`];
+  if (payees.length) lines.push(`Send: ${payees.map((payee) => `${payee.name} ${formatMoney(payee.amount)}`).join(", ")}`);
   for (const [employee, slips] of byEmployee) {
     const subtotal = slips.reduce((sum, slip) => sum.plus(slip.amount), d(0));
     lines.push("", `${employee}: ${formatMoney(subtotal)}`);
@@ -63,6 +79,7 @@ export function BackerSlips({ row, canMark, paidLabel }: { row: BackerRow; canMa
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const payees = feePayees(row.slips);
   const owes = row.wages.plus(row.owedBack);
   const unassigned = row.name === UNASSIGNED;
   const mayPay = !unassigned && (canMark || sameIdentity(row.name, user));
@@ -111,7 +128,7 @@ export function BackerSlips({ row, canMark, paidLabel }: { row: BackerRow; canMa
           </p>
         </div>
         <p className="num text-xs text-muted">
-          {formatMoney(row.wages)} unpaid wages · {formatMoney(row.owedBack)} reimbursements · {formatMoney(row.paid)} {paidLabel}
+          {formatMoney(row.wages)} unpaid {payees.length ? "fees" : "wages"} · {formatMoney(row.owedBack)} reimbursements · {formatMoney(row.paid)} {paidLabel}
         </p>
       </button>
       {open && row.slips.length + row.reimbSlips.length > 0 ? (
@@ -156,6 +173,11 @@ export function BackerSlips({ row, canMark, paidLabel }: { row: BackerRow; canMa
               </span>
             </div>
           ))}
+          {payees.length ? (
+            <p className="num text-xs text-muted">
+              Send {payees.map((payee) => `${payee.name} ${formatMoney(payee.amount)}`).join(" · ")}
+            </p>
+          ) : null}
           <div className="flex flex-wrap gap-2 pt-1">
             {!unassigned ? (
               <button type="button" onClick={() => void copy()} className="min-h-9 rounded-lg border border-border px-3 text-xs font-medium text-foreground active:bg-surface-raised">

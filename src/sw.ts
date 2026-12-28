@@ -49,7 +49,7 @@ const serwist = new Serwist({
     },
     {
       matcher: ({ url }) =>
-        /^\/api\/(games|sidebets|paytables|fee-schedules|sessions|rounds|losses|evidence|audit|reimbursements|payroll-members|loans)(\/|$)/.test(
+        /^\/api\/(games|sidebets|paytables|fee-schedules|sessions|rounds|losses|evidence|audit|reimbursements|payroll-members|loans|investments|backer-fees|trip-fund|trips|admins|accounts)(\/|$)/.test(
           url.pathname,
         ),
       handler: new NetworkOnly(),

@@ -45,6 +45,7 @@ const BANKING_ITEMS: { href: string; label: string; icon: ReactNode; also?: stri
   {
     href: "/rollups",
     label: "Stats",
+    also: ["/investments", "/trips"],
     icon: <Icon path={<><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" /></>} />,
   },
 ];

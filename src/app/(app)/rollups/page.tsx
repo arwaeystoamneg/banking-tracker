@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import { useSessions } from "@/hooks/useSessions";
 import { useRounds } from "@/hooks/useRounds";
 import { EdgeSummaryTable } from "@/components/rollups/EdgeSummaryTable";
@@ -13,7 +14,7 @@ import type { Session } from "@/lib/validation/schemas";
 import { DateWindowBar, distinctDates, useDateWindow } from "@/components/ui/DateWindowBar";
 import { usePayrollMembers } from "@/hooks/usePayrollMembers";
 import { useCurrentUser, useTeam } from "@/components/providers/AuthProvider";
-import { canSeeAllPayroll, payrollPeople } from "@/lib/payroll";
+import { canMarkPayrollPaid, canSeeAllPayroll, payrollPeople } from "@/lib/payroll";
 import { sessionsAfterPay } from "@/lib/overtime";
 import { sdPrior } from "@/lib/stats/resultStats";
 import { discordStatsTable } from "@/lib/stats/discord";
@@ -121,6 +122,11 @@ export default function RollupsPage() {
               : "Results for each game. Set a session's game on its page, or Select several on the Sessions tab."}
         </p>
       </div>
+      {user.role !== "demo" ? (
+        <Link href="/investments" className="flex min-h-12 items-center justify-between rounded-2xl border border-border bg-surface px-4 text-sm font-medium text-foreground active:bg-surface-raised">
+          Investments <span className="text-xs font-normal text-muted">stakes, funds{canMarkPayrollPaid(user) ? " and backer fees" : ""} ›</span>
+        </Link>
+      ) : null}
 
       <div className="inline-flex rounded-xl border border-border bg-surface p-0.5 text-sm">
         {(["players", "trips", "games"] as const).map((option) => (
