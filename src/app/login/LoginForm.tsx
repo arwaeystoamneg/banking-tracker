@@ -49,7 +49,8 @@ export function LoginForm() {
             You can look around the demo right away. Ray or an admin approves you for the shared tracker.
           </p>
         </div>
-        <form action="/api/register" method="POST" className="space-y-3">
+        {/* The keys keep React from reusing the sign-in form's hidden "from" box as the name box, "/sessions" and all. */}
+        <form key="register" action="/api/register" method="POST" className="space-y-3">
           <input type="text" name="name" required autoFocus autoComplete="name" placeholder="Your name" maxLength={60} className={inputClass} />
           <input
             type="text"
@@ -90,7 +91,7 @@ export function LoginForm() {
         <h1 className="text-lg font-semibold tracking-tight text-neutral-100">Cardroom Banking Tool</h1>
         <p className="text-sm text-neutral-400">Sign in to the shared tracker, or explore the public demo.</p>
       </div>
-      <form action="/api/login" method="POST" className="space-y-3">
+      <form key="login" action="/api/login" method="POST" className="space-y-3">
         <input type="hidden" name="from" value={from} />
         <input
           type="text"
