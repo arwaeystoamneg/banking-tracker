@@ -159,7 +159,7 @@ export function InvestmentsPanel({ selfId }: { selfId: string }) {
               </div>
               <p className="text-xs text-muted">
                 {totals.fromStack
-                  ? `After ${formatMoney(totals.fromStack)} of ${fee === null ? "player pay" : "fees"} paid from the stack, before any other costs.`
+                  ? `After ${formatMoney(totals.fromStack)} of ${fee === null ? "pay and expenses" : "fees"} taken from the stack, before any other costs.`
                   : `Before ${fee === null ? "player pay and expenses" : "fees"}.`}
               </p>
             </section>
@@ -212,7 +212,7 @@ export function InvestmentsPanel({ selfId }: { selfId: string }) {
                             <>
                               {" "}
                               · {fee === null ? "pay" : "fee"} {formatMoney(stake.cost)}
-                              <span className={stake.costPaid ? "" : "text-amber-400"}>{stake.costPaid ? (stake.fromStack ? " paid from the stack" : " paid") : " unpaid"}</span>
+                              <span className={stake.costPaid || stake.fromStack ? "" : "text-amber-400"}>{stake.fromStack ? " from the stack" : stake.costPaid ? " paid" : " unpaid"}</span>
                             </>
                           ) : null}
                         </p>

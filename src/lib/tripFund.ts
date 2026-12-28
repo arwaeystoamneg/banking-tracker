@@ -37,8 +37,8 @@ export const tripStartSchema = z.object({
  * - income: money in that isn't anyone's stake (winnings, a rebate). Shared out by contribution share.
  * - shared: a cost of the trip some people already paid themselves (housing they reimbursed). Every owner is charged
  *   their share and `paid_by` is credited, so nobody pays anyone directly. No cash moves and the value stays the same.
- * - pay: a session's player paid out of the fund. `charges` says exactly what comes out of each owner's stake (their share
- *   of the wage, or their hourly fee). Made only by Pay from stack, one per session. See src/lib/stackPay.ts.
+ * - pay: a session's pay or a reimbursement taken out of the fund. `charges` says exactly what comes out of each owner's
+ *   stake (their share of it, or their hourly fee). Status "owed" while it's set aside. Never typed in. See src/lib/stackPay.ts.
  * - pledge: what Ray asked someone to put in. Not money; shows who still owes their part.
  */
 export const FUND_KINDS = ["contribution", "payout", "refund", "income", "pledge", "shared", "pay"] as const;
@@ -53,7 +53,7 @@ export const FUND_KIND_LABELS: Record<FundKind, string> = {
   income: "Other money in",
   pledge: "Asked for",
   shared: "Shared cost",
-  pay: "Pay from stack",
+  pay: "Paid from the stack",
 };
 
 export const FUND_CATEGORIES = ["Hotel", "Travel", "Food", "Bankroll", "Other"] as const;
@@ -74,13 +74,13 @@ export const fundEntrySchema = z.object({
   note: z.string().default(""),
   recorded_by: z.string().default(""),
   recorded_at: z.string().default(""),
-  /** "pending" while a contribution someone sent in themselves waits for Ray or an admin; "" once it counts. */
+  /** "pending" while a contribution someone sent in themselves waits for Ray or an admin; "" once it counts. "owed" on pay set aside but not handed over yet (never stored). */
   status: z.string().trim().toLowerCase().default(""),
   /** Shared cost only: who paid it, as "Ray:50|Shiva Oswal:50". */
   paid_by: z.string().trim().default(""),
   /** Shared cost only: the reimbursement it came from, if any. */
   reimbursement_id: z.string().trim().default(""),
-  /** Pay only: the session it paid for, and each owner's part as "ray:117.88|kevin:64.22" (fund member keys). */
+  /** Pay only: the session it's for (a reimbursement uses `reimbursement_id`), and each owner's part as "ray:117.88|kevin:64.22" (fund member keys). */
   session_id: z.string().trim().optional(),
   charges: z.string().trim().optional(),
   _row_version: z.number().int().positive(),
@@ -146,6 +146,8 @@ export interface FundSummary {
   income: Decimal;
   paidOut: Decimal;
   refunded: Decimal;
+  /** Already off the owners' stakes, but still in the stack until it's handed to whoever it's owed to. */
+  setAside: Decimal;
   /** Gross results of the trip's finished sessions, counted into the fund. */
   results: Decimal;
   pledged: Decimal;
@@ -240,13 +242,16 @@ function ledgerEvents(entries: FundEntry[], sessions: FundSession[]): LedgerEven
     `${date < fundedOn ? fundedOn : date}|${phase}|${date}|${sub}|${time}`;
   const entryPosition = (entry: FundEntry) => {
     const { date, recorded_at: at } = entry;
+    if (entry.kind === "pay") {
+      // Right after the session it pays for, whenever the cash is handed over; a reimbursement at the end of its day.
+      const session = entry.session_id ? sessions.find((candidate) => candidate.session_id === entry.session_id) : undefined;
+      return position(date, date < fundedOn ? 1 : 2, 1, `${session?.date === date ? session.time_in : "23:59"}~`);
+    }
     if (entry.kind === "contribution" || (entry.kind === "shared" && date > fundedOn)) {
       const refunded = firstRefund.get(date);
       return position(date, date > fundedOn && refunded !== undefined && refunded < at ? 4 : 0, 0, at);
     }
     if (date < fundedOn) return position(date, 1, 0, at);
-    // After the day's sessions: pay is for play that's done, and those sessions keep the shares they started with.
-    if (entry.kind === "pay") return position(date, 3, 0, at);
     if (entry.kind === "refund") return position(date, 4, 0, at);
     return position(date, date === fundedOn ? 1 : 0, 0, at);
   };
@@ -271,7 +276,7 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = [], p
   const zero = d(0);
   const members = new Map<string, { name: string; pledged: Decimal; contributed: Decimal; refunded: Decimal; covered: Decimal; units: Decimal; shortfall: Decimal }>();
   const categories = new Map<string, Decimal>();
-  const totals = { contributed: zero, income: zero, paidOut: zero, refunded: zero, pledged: zero, results: zero };
+  const totals = { contributed: zero, income: zero, paidOut: zero, setAside: zero, refunded: zero, pledged: zero, results: zero };
   let value = zero;
   let units = zero;
   const snapshots = new Map<string, FundShare[]>();
@@ -454,8 +459,10 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = [], p
           paidByStake.set(entry.entry_id, new Map(shares().map((share) => [share.key, amount.times(share.pct).dividedBy(100)])));
         }
         value = value.minus(amount);
-        totals.paidOut = totals.paidOut.plus(amount);
-        categories.set("Pay", (categories.get("Pay") ?? zero).plus(amount));
+        if (entry.status === "owed") totals.setAside = totals.setAside.plus(amount);
+        else totals.paidOut = totals.paidOut.plus(amount);
+        const category = entry.category || "Pay";
+        categories.set(category, (categories.get(category) ?? zero).plus(amount));
         break;
       }
       case "payout": {
@@ -498,6 +505,7 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = [], p
     income: totals.income,
     paidOut: totals.paidOut,
     refunded: totals.refunded,
+    setAside: totals.setAside,
     results: totals.results,
     pledged: totals.pledged,
     outstanding: list.reduce((sum, m) => sum.plus(m.stillOwes), zero),
@@ -580,6 +588,7 @@ export function fundSessions(
 export function fundRequestText(trip: string, summary: FundSummary): string {
   const money = (value: Decimal) => `${value.isNegative() ? "-" : ""}$${value.abs().toFixed(2).replace(/\.00$/, "").replace(/\B(?=(\d{3})+(?!\d))/g, ",")}`;
   const lines = [`${trip} fund: ${money(summary.balance)} (${money(summary.totalIn)} put in, ${money(summary.results)} from sessions, ${money(summary.totalOut)} out).`];
+  if (summary.setAside.greaterThan(0)) lines.push(`Another ${money(summary.setAside)} is set aside for pay and reimbursements.`);
   const owners = summary.members.filter((m) => m.share.greaterThan(0));
   if (owners.length) {
     lines.push("Owners:");

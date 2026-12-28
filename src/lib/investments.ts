@@ -5,6 +5,7 @@ import { ratesFor, sessionPay } from "@/lib/overtime";
 import { payrollState, sessionEmployee, sessionHours } from "@/lib/payroll";
 import { isSessionOpen, sessionPlayerName } from "@/lib/sessionHelpers";
 import { fundLedger, fundSessions, tripKey, type FundEntry } from "@/lib/tripFund";
+import { payItemId } from "@/lib/stackPay";
 import { sessionTrip } from "@/lib/trips";
 import type { TeamMember } from "@/lib/auth/types";
 import type { PayrollMember, Reimbursement, Session } from "@/lib/validation/schemas";
@@ -32,7 +33,7 @@ export interface Stake {
   /** What the session cost them: their hourly fee, or their share of the wage. */
   cost: number;
   costPaid: boolean;
-  /** Paid out of the trip's fund, so the cost already came off their stake. */
+  /** Taken from the trip's fund (paid, or set aside for the player), so the cost already came off their stake. */
   fromStack: boolean;
 }
 
@@ -64,7 +65,7 @@ export interface Investments {
     /** What's left of backers' fees after wages, when it goes to them. */
     feeIncome: number;
     net: number;
-    /** Costs paid out of funds: already off what the funds are worth, and counted in the costs above. */
+    /** Costs taken out of funds: already off what the funds are worth, and counted in the costs above. */
     fromStack: number;
     /** Costs they haven't paid yet. */
     owes: number;
@@ -105,7 +106,7 @@ export function investmentsOf(person: { id: string; name: string; aliases?: stri
   let result = zero;
   let expenses = zero;
   let fromStack = zero;
-  const stackPaid = new Set(fundEntries.filter((entry) => entry.kind === "pay").map((entry) => entry.session_id ?? ""));
+  const fromFund = new Set(fundEntries.filter((entry) => entry.kind === "pay").map(payItemId));
   for (const [key, { name, entries }] of byTrip) {
     const { summary, uncounted, paidByStake } = fundLedger(entries, fundSessions(sessions, name), paysNoCosts(feeOf));
     const me = summary.members.filter((m) => (person.id !== "" && m.key === person.id.toLowerCase()) || isMe(m.name));
@@ -160,7 +161,7 @@ export function investmentsOf(person: { id: string; name: string; aliases?: stri
     const cost = mySlips.reduce((sum, slip) => sum.plus(slip.amount), zero);
     if (mine && !fundTrips.has(tripKey(sessionTrip(session)))) result = result.plus(mine);
     sessionCosts = sessionCosts.plus(cost);
-    for (const slip of mySlips) if (!slip.paidAt) owes = owes.plus(slip.amount);
+    for (const slip of mySlips) if (!slip.paidAt && !fromFund.has(session.session_id)) owes = owes.plus(slip.amount);
     stakes.push({
       session_id: session.session_id,
       date: session.date,
@@ -177,14 +178,14 @@ export function investmentsOf(person: { id: string; name: string; aliases?: stri
       hours: open || hours === null ? null : hours.toNumber(),
       cost: cents(cost),
       costPaid: mySlips.every((slip) => Boolean(slip.paidAt)),
-      fromStack: stackPaid.has(session.session_id),
+      fromStack: fromFund.has(session.session_id),
     });
   }
   for (const item of reimbursements) {
     for (const slip of reimbursementSlips(item)) {
       if (!isMe(slip.name)) continue;
       expenses = expenses.plus(slip.amount);
-      if (!slip.paidAt) owes = owes.plus(slip.amount);
+      if (!slip.paidAt && !fromFund.has(item.reimbursement_id)) owes = owes.plus(slip.amount);
     }
   }
   stakes.sort((a, b) => b.date.localeCompare(a.date) || b.time_in.localeCompare(a.time_in));

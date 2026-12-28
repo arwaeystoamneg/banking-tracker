@@ -4,6 +4,7 @@ import { use, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useReimbursements } from "@/hooks/useReimbursements";
+import { useSetAside } from "@/hooks/useSetAside";
 import { useSessions } from "@/hooks/useSessions";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -25,6 +26,7 @@ export default function ReimbursementDetailPage({ params }: { params: Promise<{ 
   const { id } = use(params);
   const { reimbursements, isLoading, update, remove } = useReimbursements();
   const { sessions } = useSessions();
+  const { stackPaid } = useSetAside();
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState("");
@@ -35,7 +37,8 @@ export default function ReimbursementDetailPage({ params }: { params: Promise<{ 
 
   const paid = item.status === "paid";
   const slips = reimbursementSlips(item);
-  const split = slips.length > 0 && slips[0].name !== UNASSIGNED;
+  const fromStack = stackPaid.has(item.reimbursement_id);
+  const split = !fromStack && slips.length > 0 && slips[0].name !== UNASSIGNED;
   const partlyPaid = !paid && slips.some((slip) => slip.paidAt);
   const canEdit = canEditReimbursement(user, item);
   const canSettle = canSettleReimbursements(user);
@@ -145,6 +148,12 @@ export default function ReimbursementDetailPage({ params }: { params: Promise<{ 
       ) : (
         <p className="text-sm text-muted">Paid back by: {describeBacking(item.backing)}</p>
       )}
+
+      {fromStack ? (
+        <p className="rounded-2xl border border-border bg-surface p-4 text-sm text-muted">
+          {paid ? "Paid from the trip's stack." : "Set aside in the trip's stack: it's already off the owners' stakes. Mark it paid when you hand over the money."}
+        </p>
+      ) : null}
 
       {split ? (
         <section className="space-y-2 rounded-2xl border border-border bg-surface p-4 text-sm">

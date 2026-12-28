@@ -10,7 +10,7 @@ import { listPeople } from "@/lib/ghostStore";
 import { listBackerFees } from "@/lib/backerFeeStore";
 import { feesOf, paysNoCosts } from "@/lib/backerFees";
 import { fundEntryCreateSchema, fundLedger, fundSessions, payerSplit, type FundEntry } from "@/lib/tripFund";
-import { addFundEntry, listFundEntries } from "@/lib/tripRecords";
+import { addFundEntry, listFund } from "@/lib/tripRecords";
 import { canSeeFunds, refreshFundBackingAfterSave } from "@/lib/api/tripFundAccess";
 
 export const dynamic = "force-dynamic";
@@ -29,7 +29,9 @@ type NewEntry = z.output<typeof fundEntryCreateSchema>;
 
 /** A shared cost with its payers under their teammate names, refused if the fund couldn't charge it that day. */
 async function sharedCost(entry: NewEntry, id: string | undefined, team: TeamMember[]): Promise<NewEntry> {
-  const [entries, repos, fees, people] = await Promise.all([listFundEntries(entry.trip), getRepositories(), listBackerFees(), listPeople(team)]);
+  const repos = await getRepositories();
+  const [entries, fees, people] = await Promise.all([listFund(repos, team, entry.trip), listBackerFees(), listPeople(team)]);
+  if (entry.reimbursement_id && entries.some((existing) => existing.kind === "pay" && existing.reimbursement_id === entry.reimbursement_id)) throw new InputError("This was paid from the stack, so everyone in the fund has already covered it");
   const resolved: NewEntry = { ...entry, person: "", person_id: "", paid_by: payerSplit(entry.paid_by, entries, people) };
   // Sent again after a lost reply: it's already saved, so there's nothing to check.
   if (id && entries.some((existing) => existing.entry_id === id)) return resolved;
@@ -39,13 +41,13 @@ async function sharedCost(entry: NewEntry, id: string | undefined, team: TeamMem
   return resolved;
 }
 
-/** GET ?trip=<name>: that trip's fund ledger. Everyone on the team can see it; demo and pending see nothing. */
+/** GET ?trip=<name>: that trip's fund ledger, with what's set aside. Everyone on the team can see it; demo and pending see nothing. */
 export async function GET(request: NextRequest) {
   try {
     const user = await requireCurrentUser();
     if (!canSeeFunds(user)) return NextResponse.json([]);
     const trip = request.nextUrl.searchParams.get("trip") ?? undefined;
-    return NextResponse.json(await listFundEntries(trip), { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json(await listFund(await getRepositories(), await listTeamMembers(), trip), { headers: { "Cache-Control": "no-store" } });
   } catch (err) {
     return apiError(err);
   }

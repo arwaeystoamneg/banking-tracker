@@ -250,13 +250,17 @@ contribution into a fund worth ≤ 0 wipes the old owners (they owe the shortfal
 in the fund on its date: every owner is charged by share and `paid_by` (`Name:pct|…`) is credited in units, so nobody pays anyone directly;
 cash and fund value don't move. One bigger than the fund that day (or with no owners) isn't counted and is flagged. Sharing
 the same reimbursement again (another newcomer) credits whoever it was last charged to.
-Pay from stack (2026-12-28, `src/lib/stackPay.ts`, `POST /api/trip-fund/pay`, `PayFromStack` on the trip page and Pay tab): Ray/admin pay a
-player's owed sessions out of the fund. One `pay` entry per session (`tf_pay_<session_id>`) whose `charges` (`key:amount|…`, fund member keys)
-are each owner's slip less any leftover fee credited to HOUSE; they add up to the pay and are stored, never recomputed. The ledger sells
-units for them after that day's sessions (if a stake no longer covers its part, everyone pays by share: `lumped`). Sessions are marked paid
-first (the version check stops double pay), then the entry is added. While paid this way a session's trip, backers, date, times and
-player can't change, and it can't be deleted; Undo (Pay tab, or ✕ on the entry) returns the money and marks it owed. Investments
-adds these charges back to the result and lists them as costs, so they count once. Reimbursements aren't paid this way yet.
+Set aside from the stack (2026-12-28, `src/lib/stackPay.ts`): when `fund_backs` is on, each payroll session's pay (and backers' fees) and each
+reimbursement on the trip comes off the owners' stakes as soon as it's owed, right after that session (a reimbursement at the end of its
+day), so shares don't wait for the cash. While owed it's a computed `pay` entry (status `owed`, never stored; `setAsideEntries`), so edits,
+overtime and deletes need nothing else. The ordinary Paid buttons (session or reimbursement, `payFromStack` in `authorized.ts`) store it as
+`tf_pay_<id>` with `charges` (`key:amount|…`, fund member keys: each slip less any leftover fee credited to HOUSE; they add up to the
+amount) at the same place in the ledger, so paying moves nobody's share. Undo (or ✕ on the entry) removes it. Paid with no entry = paid
+from people's pockets (everything before this). While paid from the stack, trip, backers, date, times, player/payee and amount can't change
+and it can't be deleted. A stake too small for its part: everyone pays by share (`lumped`). Nothing is set aside if a backer isn't in the
+fund, nobody backs it, there's no pay rate, or the fund is closed out; those stay on backers' slips. Read funds with `listFund` (stored +
+set aside), not `listFundEntries`, wherever shares matter. Investments adds these charges back to the result and lists them as costs, so
+they count once. A reimbursement paid from the stack can't be a `shared` cost.
 Anyone on the team can send in their own contribution (status pending) until Ray/admin confirms it; only Ray/admin record
 anything else. `fund_backs` on: each unpaid session of the trip gets backers = owners' shares when it started (backer names
 reuse the sheet's spelling, e.g. "Ray"), so pay slips go to the owners; reapplied after every fund change by Ray/admin, on

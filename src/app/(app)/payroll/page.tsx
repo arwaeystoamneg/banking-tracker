@@ -14,8 +14,10 @@ import { reimbursementSlips, sortedTotals, UNASSIGNED } from "@/lib/backing";
 import { BackerSlips, type BackerRow } from "@/components/payroll/BackerSlips";
 import { ratesFor, sessionPay, totalPay, type PayRates } from "@/lib/overtime";
 import type { PayrollMember } from "@/lib/validation/schemas";
-import { PayFromStack } from "@/components/trips/PayFromStack";
+import { SetAside } from "@/components/trips/SetAside";
+import { useSetAside } from "@/hooks/useSetAside";
 import { PaySwitcher } from "@/components/payroll/PaySwitcher";
+import { payItemId } from "@/lib/stackPay";
 import { PayrollSessionRow } from "@/components/payroll/PayrollSessionRow";
 import { useCurrentUser, useTeam } from "@/components/providers/AuthProvider";
 import { formatDateForDisplay } from "@/lib/dates";
@@ -68,6 +70,12 @@ export default function PayrollPage() {
   // What each backer owes: their unpaid slips (their share of each session's pay they haven't paid yet) and their
   // share of owed reimbursements, plus the slips they've paid for sessions in the date window.
   const { reimbursements } = useReimbursements();
+  // Pay and reimbursements a trip's stack covers are already off its owners' stakes, so nobody is asked for them here.
+  const { entries: stackEntries, stackPaid } = useSetAside();
+  const stillOwed = useMemo(() => {
+    const paidHere = new Set([...sessions.filter((row) => row.payroll_paid_at).map((row) => row.session_id), ...reimbursements.filter((row) => row.status === "paid").map((row) => row.reimbursement_id)]);
+    return stackEntries.filter((entry) => !paidHere.has(payItemId(entry)));
+  }, [stackEntries, sessions, reimbursements]);
   const byBacker = useMemo(() => {
     const zero = d(0);
     const rows = new Map<string, BackerRow>();
@@ -84,7 +92,7 @@ export default function PayrollPage() {
           const row = rowOf(slip.name);
           if (slip.paidAt) {
             if (paidWindow.contains(session.date)) row.paid = row.paid.plus(slip.amount);
-          } else {
+          } else if (!stackPaid.has(session.session_id)) {
             row.wages = row.wages.plus(slip.amount);
             row.slips.push({ session, employee: summary.employee.name, amount: slip.amount, toPlayer: slip.toPlayer, toHouse: slip.toHouse, fee: slip.fee });
           }
@@ -92,7 +100,7 @@ export default function PayrollPage() {
       }
     }
     for (const item of reimbursements) {
-      if (item.status !== "owed") continue;
+      if (item.status !== "owed" || stackPaid.has(item.reimbursement_id)) continue;
       for (const slip of reimbursementSlips(item)) {
         if (slip.paidAt) continue;
         const row = rowOf(slip.name);
@@ -102,10 +110,7 @@ export default function PayrollPage() {
     }
     const order = sortedTotals(new Map([...rows.values()].map((row) => [row.name, row.wages.plus(row.owedBack).plus(row.paid)])));
     return order.map(({ name }) => rows.get(name)!);
-  }, [summaries, payrollMembers, paidWindow, reimbursements, feeOf]);
-
-  const unpaidTrips = new Map<string, string>();
-  for (const summary of summaries) for (const session of summary.unpaid) if (session.trip?.trim()) unpaidTrips.set(session.trip.trim().toLowerCase(), session.trip.trim());
+  }, [summaries, payrollMembers, paidWindow, reimbursements, feeOf, stackPaid]);
 
   return (
     <main className="mx-auto max-w-lg space-y-4 px-4 pt-4 pb-8">
@@ -117,7 +122,7 @@ export default function PayrollPage() {
         </p>
       </div>
 
-      {canMark && !isLoading ? [...unpaidTrips].map(([key, trip]) => <PayFromStack key={key} trip={trip} showTrip />) : null}
+      {canSeeAllPayroll(user) && !isLoading ? <SetAside entries={stillOwed} className="border border-border" /> : null}
 
       {!isLoading && canSeeAllPayroll(user) && byBacker.length > 0 ? (
         <section className="space-y-2 rounded-2xl border border-border bg-surface p-4">
@@ -301,6 +306,7 @@ function EmployeeCard({
 }) {
   const { update } = useSessions();
   const { feeOf } = useBackerFees();
+  const { stackPaid } = useSetAside();
   const [editingRates, setEditingRates] = useState(false);
   const unpaidPay = totalPay(summary.unpaid, rates);
   // Who pays this person's unpaid wages, by each session's backers.
@@ -309,6 +315,10 @@ function EmployeeCard({
     for (const session of summary.unpaid) {
       const pay = sessionPay(session, rates);
       if (!pay) continue;
+      if (stackPaid.has(session.session_id)) {
+        totals.set("The stack", (totals.get("The stack") ?? d(0)).plus(pay));
+        continue;
+      }
       for (const slip of sessionSlips(session, pay, sessionHours(session), feeOf)) {
         if (!slip.paidAt) totals.set(slip.name, (totals.get(slip.name) ?? d(0)).plus(slip.toPlayer));
       }

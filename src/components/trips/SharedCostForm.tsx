@@ -39,7 +39,8 @@ export function usePaidCosts(trip: string, entries: FundEntry[]) {
     const today = todayDateString();
     const owners = summary.members.filter((m) => m.share.greaterThan(0) && !costFree(m, today));
     return reimbursements
-      .filter((item) => item.status === "paid" && item.backing && tripKey(reimbursementTrip(item, sessions)) === tripKey(trip))
+      // One paid from the stack already came off everyone's stakes.
+      .filter((item) => item.status === "paid" && item.backing && !entries.some((entry) => entry.kind === "pay" && entry.reimbursement_id === item.reimbursement_id) && tripKey(reimbursementTrip(item, sessions)) === tripKey(trip))
       .map((item) => {
         const last = entries
           .filter((entry) => entry.reimbursement_id === item.reimbursement_id && charged.has(entry.entry_id))

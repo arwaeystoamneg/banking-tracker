@@ -1,6 +1,7 @@
 "use client";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useOwedStamp } from "@/hooks/useSetAside";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef } from "react";
 import { refreshTabCache } from "@/offline/cache";
 import type { FundEntry, FundEntryCreate, TripRecord } from "@/lib/tripFund";
@@ -58,16 +59,18 @@ export function useStartedTrips() {
 
 export function useTripFund(trip: string) {
   const queryClient = useQueryClient();
+  const stamp = useOwedStamp();
   const key = ["trip-fund", trip.toLowerCase()];
   const query = useQuery({
-    queryKey: key,
+    queryKey: [...key, stamp],
+    placeholderData: keepPreviousData,
     queryFn: () => getJson<FundEntry[]>(`/api/trip-fund?trip=${encodeURIComponent(trip)}`),
     staleTime: 10_000,
   });
   const refresh = async () => {
-    await Promise.all([queryClient.invalidateQueries({ queryKey: key }), queryClient.invalidateQueries({ queryKey: ["investments"] })]);
+    await Promise.all([queryClient.invalidateQueries({ queryKey: ["trip-fund"] }), queryClient.invalidateQueries({ queryKey: ["investments"] })]);
     // Backers may have changed on the trip's sessions: pull them so the Pay tab's slips match.
-    await refreshTabCache("sessions").catch(() => undefined);
+    await Promise.all([refreshTabCache("sessions"), refreshTabCache("reimbursements")]).catch(() => undefined);
   };
   const run = async <T,>(work: () => Promise<T>): Promise<T> => {
     try {
@@ -96,9 +99,6 @@ export function useTripFund(trip: string) {
     confirm: (entry: FundEntry) => run(() => send(`/api/trip-fund/${encodeURIComponent(entry.entry_id)}`, "PATCH")),
     remove: (entry: FundEntry) =>
       run(() => send(`/api/trip-fund/${encodeURIComponent(entry.entry_id)}`, "DELETE", { expectedVersion: entry._row_version })),
-    /** Pays the player for these sessions out of the fund. `total` is what the screen showed; the server refuses if it differs. */
-    payFromStack: (sessionIds: string[], total: number) =>
-      run(() => send<{ paid: number; skipped: number; backing: BackingResult }>("/api/trip-fund/pay", "POST", { trip, session_ids: sessionIds, total })),
     applyBacking: () => run(() => send<BackingResult>("/api/trip-fund/apply", "POST", { trip })),
   };
 }

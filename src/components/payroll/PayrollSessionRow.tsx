@@ -14,6 +14,7 @@ import { useCurrentUser } from "@/components/providers/AuthProvider";
 import { isSessionOpen } from "@/lib/sessionHelpers";
 import { sameIdentity } from "@/lib/auth/permissions";
 import { useBackerFees } from "@/hooks/useBackerFees";
+import { useSetAside } from "@/hooks/useSetAside";
 import { sessionSlips } from "@/lib/backerFees";
 import { UNASSIGNED } from "@/lib/backing";
 import { slipPatch } from "@/components/payroll/slips";
@@ -21,13 +22,15 @@ import { slipPatch } from "@/components/payroll/slips";
 export function PayrollSessionRow({ session, canMark, pay }: { session: Session; canMark: boolean; pay?: Decimal | null }) {
   const { update } = useSessions();
   const user = useCurrentUser();
+  const open = isSessionOpen(session);
   const { feeOf } = useBackerFees();
+  const { stackPaid } = useSetAside();
+  const fromStack = !open && stackPaid.has(session.session_id);
   const [saving, setSaving] = useState(false);
   const [slipError, setSlipError] = useState("");
   const paid = session.payroll_paid_at !== "";
-  const open = isSessionOpen(session);
   // One slip per backer; only shown once the session has a split (an unassigned one is just the session).
-  const slips = !open && pay && session.backing ? sessionSlips(session, pay, sessionHours(session), feeOf) : [];
+  const slips = !open && !fromStack && pay && session.backing ? sessionSlips(session, pay, sessionHours(session), feeOf) : [];
 
   async function toggleSlip(name: string, slipPaid: boolean) {
     setSaving(true);
@@ -92,6 +95,7 @@ export function PayrollSessionRow({ session, canMark, pay }: { session: Session;
           </Button>
         ) : null}
       </div>
+      {fromStack ? <p className="text-xs text-muted">{paid ? "Paid from the stack" : "Set aside in the stack"}</p> : null}
       {slips.length > 0 ? (
         <div className="flex flex-wrap gap-1.5">
           {slips.map((slip) => {

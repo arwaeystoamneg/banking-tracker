@@ -1,134 +1,124 @@
-import { UNASSIGNED } from "@/lib/backing";
+import { reimbursementSlips, UNASSIGNED } from "@/lib/backing";
 import { sessionSlips, type FeeOf } from "@/lib/backerFees";
 import { d, type Decimal } from "@/lib/decimal";
 import { ratesFor, sessionPay } from "@/lib/overtime";
 import { payrollState, sessionEmployee, sessionHours } from "@/lib/payroll";
-import { formatCharges, fundKeyOf, fundLedger, fundSessions, tripKey, type FundEntry, type FundSummary, type PaysNoCosts } from "@/lib/tripFund";
+import { reimbursementTrip } from "@/lib/reimbursementTrip";
+import { formatCharges, fundKeyOf, fundLedger, fundSessions, tripKey, type FundEntry, type PaysNoCosts } from "@/lib/tripFund";
 import type { TeamMember } from "@/lib/auth/types";
-import type { PayrollMember, Session } from "@/lib/validation/schemas";
+import type { PayrollMember, Reimbursement, Session } from "@/lib/validation/schemas";
 
 /**
- * Paying the player out of a trip's fund ("the stack"). Each session gets one `pay` entry holding exactly what every
- * owner is charged: their slip (share of the wage, or their hourly fee), less any leftover fee that comes to them. The
- * charges add up to the player's pay, which is the only cash that leaves. The amounts are stored, not worked out again
- * later, so changing a rate or a fee never moves money already paid.
+ * Money set aside from a trip's fund ("the stack"). When the fund backs the trip, each session's pay (and backers' fees)
+ * and each reimbursement comes off the owners' stakes as soon as it's owed, and is held for whoever it's owed to. So
+ * shares are always right, whenever the cash is handed over.
+ *
+ * While something is owed its `pay` entry (status "owed") isn't stored: it's worked out from the session or
+ * reimbursement as it is now, so a corrected time, approved overtime or a deleted session needs nothing else. Marking it
+ * paid stores the entry with the same id and the same place in the ledger, which fixes the amounts and moves nobody's
+ * share. Something paid without an entry was paid from people's own pockets.
  */
-export const stackEntryId = (sessionId: string) => `tf_pay_${sessionId}`;
+export const stackEntryId = (itemId: string) => `tf_pay_${itemId}`;
 
-/** Each session is its own sheet write, and Google allows about 60 reads a minute. */
-export const MAX_STACK_PAY = 15;
+/** The session or reimbursement a pay entry is for. */
+export const payItemId = (entry: FundEntry) => entry.session_id || entry.reimbursement_id;
 
-export interface StackBill {
-  session: Session;
-  employee: TeamMember;
-  pay: Decimal;
-  /** Fund member key → what comes out of their stake (negative when a leftover fee is more than their slip). */
-  charges: Map<string, Decimal>;
-}
-
-export interface StackPlan {
-  bills: StackBill[];
-  /** Unpaid sessions that can't be paid from the fund, and why. */
-  blocked: { session: Session; reason: string }[];
-  total: Decimal;
-  entries: FundEntry[];
-  before: FundSummary;
-  after: FundSummary;
-  /** Why the whole payment can't go through, or "". */
-  problem: string;
-}
-
-export interface StackData {
+export interface SetAsideData {
   trip: string;
   sessions: Session[];
+  reimbursements: Reimbursement[];
+  /** The trip's stored entries. */
   entries: FundEntry[];
+  /** Everyone on payroll. */
   employees: TeamMember[];
   members: PayrollMember[];
   /** The team, with assigned ghosts' names. */
   people: { id: string; name: string }[];
   feeOf: FeeOf;
   costFree: PaysNoCosts;
-  /** The day the money leaves the fund. */
-  date: string;
 }
 
-/** What paying the trip's owed sessions (all of them, or `only`) from its fund would do. */
-export function planStackPay(data: StackData, only?: string[]): StackPlan {
-  const { trip, sessions, entries, employees, members, people, feeOf, costFree, date } = data;
+/** Everything the trip owes now, as entries for its fund. Something its owners can't be charged for is left out. */
+export function setAsideEntries(data: SetAsideData): FundEntry[] {
+  const { trip, sessions, reimbursements, entries, employees, members, people, feeOf, costFree } = data;
   const played = fundSessions(sessions, trip);
-  const before = fundLedger(entries, played, costFree).summary;
-  const inFund = new Map(before.members.filter((m) => m.units.greaterThan(0)).map((m) => [m.key, m.name]));
-  const bills: StackBill[] = [];
-  const blocked: StackPlan["blocked"] = [];
-  const owed = sessions
-    .filter((session) => tripKey(session.trip ?? "") === tripKey(trip) && payrollState(session) === "unpaid")
-    .sort((a, b) => a.date.localeCompare(b.date) || a.time_in.localeCompare(b.time_in));
-  for (const session of owed) {
-    const employee = sessionEmployee(session, employees);
-    if (!employee) continue;
-    const block = (reason: string) => blocked.push({ session, reason });
-    const pay = sessionPay(session, ratesFor(employee.id, members));
-    if (!pay) {
-      block("no pay rate or times");
-      continue;
-    }
-    if (!pay.greaterThan(0)) continue;
-    if (session.backer_paid?.trim()) {
-      block("part of it is already paid");
-      continue;
-    }
-    const slips = sessionSlips(session, pay, sessionHours(session), feeOf);
-    if (slips.some((slip) => slip.name === UNASSIGNED)) {
-      block("nobody is set to back it");
-      continue;
-    }
-    const charges = new Map<string, Decimal>();
-    const outside = new Set<string>();
-    const add = (name: string, amount: Decimal) => {
-      const key = fundKeyOf(name, entries, people);
-      if (!inFund.has(key)) outside.add(name);
-      charges.set(key, (charges.get(key) ?? d(0)).plus(amount));
-    };
-    for (const slip of slips) {
-      add(slip.name, slip.amount);
-      for (const part of slip.toHouse) add(part.name, part.amount.negated());
-    }
-    if (outside.size > 0) {
-      block(`${[...outside].join(" and ")} ${outside.size === 1 ? "has" : "have"} no money in this fund`);
-      continue;
-    }
-    bills.push({ session, employee, pay, charges });
-  }
+  const base = fundLedger(entries, played, costFree);
+  // A fund that was closed out has nothing left to set aside from.
+  if (base.currentShares.length === 0 && !base.summary.balance.greaterThan(0.005)) return [];
 
-  const chosen = only ? bills.filter((bill) => only.includes(bill.session.session_id)) : bills;
-  const total = chosen.reduce((sum, bill) => sum.plus(bill.pay), d(0));
-  const at = new Date().toISOString();
-  const drafts = chosen.map((bill): FundEntry => ({
-    entry_id: stackEntryId(bill.session.session_id),
-    trip,
-    date,
-    kind: "pay",
-    person: bill.employee.name,
-    person_id: bill.employee.id,
-    amount: bill.pay.toNumber(),
-    category: "Pay",
-    note: "",
-    recorded_by: "",
-    recorded_at: at,
-    status: "",
-    paid_by: "",
-    reimbursement_id: "",
-    session_id: bill.session.session_id,
-    charges: formatCharges(bill.charges),
-    _row_version: 1,
-  }));
-  const ids = new Set(drafts.map((entry) => entry.entry_id));
-  const { summary: after, lumped } = fundLedger([...entries.filter((entry) => !ids.has(entry.entry_id)), ...drafts], played, costFree);
-  const short = after.members.find((m) => m.dueBack.lessThan(-0.005));
-  const problem = !after.balance.greaterThan(0)
-    ? "The fund isn't worth enough to pay this"
-    : drafts.some((entry) => lumped.has(entry.entry_id)) || short
-      ? "Someone's stake isn't worth enough to cover their part"
-      : "";
-  return { bills, blocked, total, entries: drafts, before, after, problem: chosen.length ? problem : "" };
+  type Item = { id: string; date: string; time: string; amount: Decimal; person: string; person_id: string; charges: { name: string; amount: Decimal }[]; session: boolean };
+  const items: Item[] = [];
+  for (const session of sessions) {
+    if (tripKey(session.trip ?? "") !== tripKey(trip) || payrollState(session) !== "unpaid") continue;
+    const employee = sessionEmployee(session, employees);
+    const pay = employee ? sessionPay(session, ratesFor(employee.id, members)) : null;
+    if (!employee || !pay?.greaterThan(0)) continue;
+    const slips = sessionSlips(session, pay, sessionHours(session), feeOf);
+    items.push({
+      id: session.session_id,
+      date: session.date,
+      time: session.time_in,
+      amount: pay,
+      person: employee.name,
+      person_id: employee.id,
+      charges: slips.flatMap((slip) => [{ name: slip.name, amount: slip.amount }, ...slip.toHouse.map((part) => ({ name: part.name, amount: part.amount.negated() }))]),
+      session: true,
+    });
+  }
+  for (const item of reimbursements) {
+    if (item.status !== "owed" || !(item.amount > 0) || tripKey(reimbursementTrip(item, sessions)) !== tripKey(trip)) continue;
+    items.push({ id: item.reimbursement_id, date: item.date, time: "23:59", amount: d(item.amount), person: item.payee, person_id: item.payee_id, charges: reimbursementSlips(item), session: false });
+  }
+  items.sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
+
+  const stored = new Set(entries.map((entry) => entry.entry_id));
+  const made: FundEntry[] = [];
+  for (const item of items) {
+    const entry_id = stackEntryId(item.id);
+    if (stored.has(entry_id) || item.charges.some((charge) => charge.name === UNASSIGNED)) continue;
+    // Only people who owned some of the fund at that point can be charged through it.
+    const probe = item.session ? [] : [{ session_id: item.id, date: item.date, time_in: item.time, result: null }];
+    const owners = new Set(fundLedger([...entries, ...made], [...played, ...probe], costFree).snapshots.get(item.id)?.map((share) => share.key));
+    const charges = new Map<string, Decimal>();
+    for (const { name, amount } of item.charges) {
+      const key = fundKeyOf(name, entries, people);
+      charges.set(key, (charges.get(key) ?? d(0)).plus(amount));
+    }
+    if ([...charges.keys()].some((key) => !owners.has(key))) continue;
+    made.push({
+      entry_id,
+      trip,
+      date: item.date,
+      kind: "pay",
+      person: item.person,
+      person_id: item.person_id,
+      amount: item.amount.toNumber(),
+      category: item.session ? "Pay" : "Reimbursements",
+      note: "",
+      recorded_by: "",
+      recorded_at: "",
+      status: "owed",
+      paid_by: "",
+      reimbursement_id: item.session ? "" : item.id,
+      session_id: item.session ? item.id : "",
+      charges: formatCharges(charges),
+      _row_version: 1,
+    });
+  }
+  return made;
+}
+
+/** Set-aside money by who it's for. */
+export function setAsideByPerson(entries: FundEntry[]): { name: string; pay: Decimal; reimbursements: Decimal; total: Decimal }[] {
+  const rows = new Map<string, { name: string; pay: Decimal; reimbursements: Decimal; total: Decimal }>();
+  for (const entry of entries) {
+    if (entry.kind !== "pay" || entry.status !== "owed") continue;
+    const key = (entry.person_id || entry.person).toLowerCase();
+    const row = rows.get(key) ?? { name: entry.person, pay: d(0), reimbursements: d(0), total: d(0) };
+    if (entry.session_id) row.pay = row.pay.plus(entry.amount);
+    else row.reimbursements = row.reimbursements.plus(entry.amount);
+    row.total = row.total.plus(entry.amount);
+    rows.set(key, row);
+  }
+  return [...rows.values()].sort((a, b) => b.total.comparedTo(a.total));
 }

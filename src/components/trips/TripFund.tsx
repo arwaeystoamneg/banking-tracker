@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/Button";
 import { useGhosts } from "@/hooks/useGhosts";
 import { useBackerFees } from "@/hooks/useBackerFees";
 import { SharedCostForm, usePaidCosts } from "@/components/trips/SharedCostForm";
-import { PayFromStack } from "@/components/trips/PayFromStack";
+import { SetAside } from "@/components/trips/SetAside";
 import { Chip } from "@/components/ui/Chip";
 import { Input } from "@/components/ui/Input";
 import { PersonPicker, type PickedPerson } from "@/components/ui/PersonPicker";
@@ -32,7 +32,7 @@ type RecordKind = (typeof ENTERED_KINDS)[number];
 const RECORD_KINDS: RecordKind[] = ["contribution", "payout", "shared", "pledge", "refund", "income"];
 const KIND_HINTS: Record<RecordKind, string> = {
   contribution: "Someone sent money into the fund.",
-  payout: "The fund paid for something. Pick who got it if it went to a person. For a player's wages use Pay from stack instead.",
+  payout: "The fund paid for something. Pick who got it if it went to a person. Wages, fees and reimbursements come off by themselves.",
   shared: "Some of you already paid for this (like housing). Everyone in the fund gets charged their share, and whoever paid gets credited.",
   pledge: "How much you're asking this person to put in. It isn't money yet; they show as owing until they send it.",
   refund: "Money handed back to someone who put in.",
@@ -59,7 +59,7 @@ export function TripFund({ trip }: { trip: string }) {
   const history = useMemo(
     () =>
       entries
-        .filter((entry) => entry.status !== "pending")
+        .filter((entry) => entry.status !== "pending" && entry.status !== "owed")
         .sort((a, b) => (a.date === b.date ? b.recorded_at.localeCompare(a.recorded_at) : b.date.localeCompare(a.date))),
     [entries],
   );
@@ -141,6 +141,11 @@ export function TripFund({ trip }: { trip: string }) {
             {entries.length || tripSessions.length ? (
               <span className="num"> · {formatMoney(summary.contributed)} in · sessions {summary.results.isNegative() ? "" : "+"}{formatMoney(summary.results)}{summary.totalOut.greaterThan(0) ? ` · ${formatMoney(summary.totalOut)} out` : ""}</span>
             ) : null}
+            {summary.setAside.greaterThan(0) ? (
+              <span className="num block">
+                + {formatMoney(summary.setAside)} set aside = {formatMoney(summary.balance.plus(summary.setAside))} in the stack
+              </span>
+            ) : null}
           </p>
         </div>
         {!recording ? (
@@ -174,7 +179,7 @@ export function TripFund({ trip }: { trip: string }) {
         </div>
       ) : null}
 
-      {canEdit && !recording ? <PayFromStack trip={trip} /> : null}
+      <SetAside entries={entries} />
 
       {summary.pending.length > 0 ? (
         <div className="space-y-1 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3">
@@ -266,8 +271,8 @@ export function TripFund({ trip }: { trip: string }) {
             <span className="text-sm text-foreground">
               Owners back this trip&apos;s sessions
               <span className="block text-xs text-muted">
-                Each unpaid session&apos;s backers become the owners&apos; shares when it started, so Damon&apos;s pay slips go to them (Pay → By backer). Owed reimbursements on the trip follow the same shares. New
-                sessions get them too. Sessions with a slip already paid keep their backers.
+                Each unpaid session&apos;s backers become the owners&apos; shares when it started. Its pay, backers&apos; fees and the trip&apos;s reimbursements come off those stakes by themselves and are set aside until
+                you mark them paid. New sessions get this too. Sessions with a slip already paid keep their backers.
               </span>
             </span>
           </label>
@@ -279,7 +284,7 @@ export function TripFund({ trip }: { trip: string }) {
           {backingNote ? <p className="text-xs text-muted">{backingNote}</p> : null}
         </div>
       ) : !canEdit && fundBacks ? (
-        <p className="text-xs text-muted">This trip&apos;s pay slips go to the owners in these shares.</p>
+        <p className="text-xs text-muted">This trip&apos;s pay and reimbursements come out of the fund, off the owners&apos; stakes.</p>
       ) : null}
 
       {summary.byCategory.length > 0 ? (
@@ -415,7 +420,7 @@ function History({ entries, uncounted, lumped, canEdit, onRemove }: { entries: F
                 <p className="truncate text-sm text-foreground">
                   {FUND_KIND_LABELS[entry.kind]}
                   {entry.person ? (out ? ` to ${entry.person}` : entry.kind === "pledge" ? ` of ${entry.person}` : ` by ${entry.person}`) : ""}
-                  {entry.category && entry.kind !== "pay" ? ` · ${entry.category}` : ""}
+                  {entry.category ? ` · ${entry.category}` : ""}
                 </p>
                 <p className="truncate text-xs text-muted">
                   <span className="num">{formatDateForDisplay(entry.date)}</span>

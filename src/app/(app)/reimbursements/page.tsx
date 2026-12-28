@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
+import { useSetAside } from "@/hooks/useSetAside";
 import { useReimbursements } from "@/hooks/useReimbursements";
 import { Button } from "@/components/ui/Button";
 import { PaySwitcher } from "@/components/payroll/PaySwitcher";
@@ -19,6 +20,7 @@ type Filter = "owed" | "paid" | "all";
 export default function ReimbursementsPage() {
   const user = useCurrentUser();
   const { reimbursements, isLoading } = useReimbursements();
+  const { stackPaid } = useSetAside();
   const [filter, setFilter] = useState<Filter>("owed");
   const [mineOnly, setMineOnly] = useState(false);
   const canFilterMine = isConfiguredAccountRole(user.role);
@@ -41,10 +43,14 @@ export default function ReimbursementsPage() {
     // Only shares not yet paid: a backer who paid their part of a reimbursement no longer owes it.
     for (const row of scoped) {
       if (row.status !== "owed") continue;
+      if (stackPaid.has(row.reimbursement_id)) {
+        totals.set("The stack", (totals.get("The stack") ?? d(0)).plus(row.amount));
+        continue;
+      }
       for (const slip of reimbursementSlips(row)) if (!slip.paidAt) totals.set(slip.name, (totals.get(slip.name) ?? d(0)).plus(slip.amount));
     }
     return sortedTotals(totals);
-  }, [scoped]);
+  }, [scoped, stackPaid]);
 
   return (
     <main className="mx-auto max-w-lg space-y-4 px-4 pt-4 pb-8">

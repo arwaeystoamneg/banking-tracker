@@ -11,7 +11,7 @@ import { withGhostNames } from "@/lib/ghosts";
 import { investmentsOf, investors } from "@/lib/investments";
 import { payrollPeople } from "@/lib/payroll";
 import { getRepositories } from "@/lib/repositories";
-import { listFundEntries } from "@/lib/tripRecords";
+import { listFund } from "@/lib/tripRecords";
 
 export const dynamic = "force-dynamic";
 
@@ -27,9 +27,9 @@ export async function GET(request: NextRequest) {
     const wanted = request.nextUrl.searchParams.get("person")?.trim() ?? "";
     if (wanted && !admin) throw new AuthorizationError("Only an admin can see someone else's investments");
 
-    const [repos, team, fundEntries, fees, ghosts] = await Promise.all([getRepositories(), listTeamMembers(), listFundEntries(), listBackerFees(), listGhosts()]);
+    const [repos, team, fees, ghosts] = await Promise.all([getRepositories(), listTeamMembers(), listBackerFees(), listGhosts()]);
     const known = withGhostNames(team, ghosts);
-    const [sessions, reimbursements, members] = await Promise.all([repos.sessions.list(), repos.reimbursements.list(), repos.payrollMembers.list()]);
+    const [fundEntries, sessions, reimbursements, members] = await Promise.all([listFund(repos, team), repos.sessions.list(), repos.reimbursements.list(), repos.payrollMembers.list()]);
     const data = { sessions, reimbursements, members, fundEntries, employees: payrollPeople(team, members), feeOf: feesOf(fees, known) };
     const people = admin ? investors(data, known) : [];
     // A ghost shows from the moment it's made, before it has a stake.

@@ -104,19 +104,45 @@ function samePerson(a: { player: string; player_id: string }, b: { player: strin
 /** What can't change on a session paid from the trip's stack: the fund holds exactly what each owner was charged for it. */
 const STACK_PAID_KEYS = ["trip", "backing", "date", "time_in", "time_out", "player", "player_id"] as const;
 
-async function assertNotStackPaid(session: Session): Promise<void> {
-  if (!session.payroll_paid_at && !session.backer_paid?.trim()) return;
+async function assertNotStackPaid(itemId: string, paid: boolean): Promise<void> {
+  if (!paid) return;
   const { getStackPay } = await import("@/lib/tripRecords");
-  if (await getStackPay(session.session_id)) throw new InputError("This session was paid from the trip's stack. Undo that on the Pay tab first.");
+  if (await getStackPay(itemId)) throw new InputError("This was paid from the trip's stack. Mark it unpaid first.");
 }
 
 /**
- * Undoing any part of a session paid from the stack undoes all of it: the money goes back into the fund first, so if
+ * Marks something paid. When its trip's stack covers it, the money set aside for it becomes a stored fund entry. The row goes
+ * first: its version check is what stops two people paying the same thing twice. If the entry can't be saved the row
+ * goes back to owed, since it would otherwise look paid from someone's pocket.
+ */
+async function payFromStack<T>(
+  item: { session: Session } | { reimbursement: Reimbursement },
+  repos: Repositories,
+  team: TeamMember[],
+  user: AuthUser,
+  mark: () => Promise<T>,
+  unmark: (marked: T) => Promise<unknown>,
+): Promise<T> {
+  const { addStackPay, setAsideFor } = await import("@/lib/tripRecords");
+  const entry = await setAsideFor(item, repos, team);
+  const marked = await mark();
+  if (!entry) return marked;
+  try {
+    await addStackPay(entry, user.name);
+  } catch (error) {
+    await unmark(marked);
+    throw error;
+  }
+  return marked;
+}
+
+/**
+ * Undoing any part of something paid from the stack undoes all of it: the money goes back into the fund first, so if
  * the rest fails, trying again finishes it. True if there was a stack payment.
  */
-async function returnStackPay(session: Session): Promise<boolean> {
+async function returnStackPay(itemId: string): Promise<boolean> {
   const { getStackPay, removeFundEntry } = await import("@/lib/tripRecords");
-  const entry = await getStackPay(session.session_id);
+  const entry = await getStackPay(itemId);
   if (entry) await removeFundEntry(entry.entry_id, entry._row_version);
   return Boolean(entry);
 }
@@ -204,7 +230,7 @@ async function autoTripFor(
     if (newSession) {
       try {
         const { fundBackingForNewSession } = await import("@/lib/tripRecords");
-        const fromFund = await fundBackingForNewSession(row.trip, { ...newSession, date }, onTrip, team);
+        const fromFund = await fundBackingForNewSession(row.trip, { ...newSession, date }, repos, team);
         if (fromFund) backing = fromFund;
       } catch {
         // No fund split: keep the trip's shared split.
@@ -533,8 +559,8 @@ export function createAuthorizedRepositories(
             }
           }
           const moved = (["trip", "backing"] as const).some((key) => key in changes && changes[key] !== (session[key] ?? ""));
-          if (moved) await assertNotStackPaid(session);
-          if (session.payroll_paid_at && changes.payroll_paid_at === "" && (await returnStackPay(session))) {
+          if (moved) await assertNotStackPaid(id, Boolean(session.payroll_paid_at));
+          if (session.payroll_paid_at && changes.payroll_paid_at === "" && (await returnStackPay(id))) {
             Object.assign(changes, { payroll_paid_at: "", payroll_paid_by: "", backer_paid: "" });
             const undone = await repos.sessions.update(id, changes, expectedVersion);
             try {
@@ -544,6 +570,11 @@ export function createAuthorizedRepositories(
               console.error("Undid the payment, but couldn't update the trip's backers", error);
             }
             return undone;
+          }
+          if (!session.payroll_paid_at && changes.payroll_paid_at) {
+            const owed = { ...session, ...changes, payroll_paid_at: "", payroll_paid_by: "" } as Session;
+            const cleared = { payroll_paid_at: "", payroll_paid_by: "", backer_paid: session.backer_paid ?? "" };
+            return payFromStack({ session: owed }, repos, team, user, () => repos.sessions.update(id, changes, expectedVersion), (marked) => repos.sessions.update(id, cleared, marked._row_version));
           }
           return repos.sessions.update(id, changes, expectedVersion);
         }
@@ -578,7 +609,7 @@ export function createAuthorizedRepositories(
         if (session.backer_paid?.trim() && !approver && (["date", "time_in", "time_out", "player", "player_id"] as const).some((key) => candidate[key] !== session[key])) {
           throw new AuthorizationError("Part of this session's pay has been sent; ask Ray or an admin to change its times or player");
         }
-        if (STACK_PAID_KEYS.some((key) => candidate[key] !== session[key])) await assertNotStackPaid(session);
+        if (STACK_PAID_KEYS.some((key) => candidate[key] !== session[key])) await assertNotStackPaid(id, Boolean(session.payroll_paid_at));
         if (isSessionOpen(session) && !isSessionOpen(candidate)) {
           const roundCount = (await repos.rounds.list()).filter((round) => round.session_id === id).length;
           if (roundCount > 0 && candidate.coverage_pct === null) {
@@ -601,7 +632,7 @@ export function createAuthorizedRepositories(
         if ((session.payroll_paid_at || session.backer_paid?.trim()) && !canMarkPayrollPaid(user)) {
           throw new AuthorizationError("This session has been paid; ask Ray or an admin to delete it");
         }
-        await assertNotStackPaid(session);
+        await assertNotStackPaid(id, Boolean(session.payroll_paid_at));
         const rounds = (await repos.rounds.list()).filter((row) => row.session_id === id);
         for (const round of rounds) {
           await repos.rounds.remove(round.round_id, round._row_version);
@@ -674,7 +705,7 @@ export function createAuthorizedRepositories(
             const { tripBackingForReimbursement } = await import("@/lib/tripRecords");
             backing = await tripBackingForReimbursement(
               { session_id: data.session_id ?? "", payee: payee.player, payee_id: payee.player_id, date: data.date },
-              await repos.sessions.list(),
+              repos,
               team,
             );
           } catch {
@@ -786,6 +817,14 @@ export function createAuthorizedRepositories(
             }
           }
         }
+        if (wasPaid && safePatch.status === "owed" && (await returnStackPay(id))) safePatch = { ...safePatch, backer_paid: "" };
+        const stays = wasPaid && safePatch.status !== "owed";
+        if ((["amount", "payee", "payee_id", "date", "session_id", "backing"] as const).some((key) => key in safePatch && safePatch[key] !== item[key])) await assertNotStackPaid(id, stays);
+        if (!wasPaid && safePatch.status === "paid") {
+          const owed = { ...item, ...safePatch, status: "owed", paid_at: "", paid_by: "" } as Reimbursement;
+          const cleared: ReimbursementPatch = { status: "owed", paid_at: "", paid_by: "", backer_paid: item.backer_paid ?? "" };
+          return payFromStack({ reimbursement: owed }, repos, team, user, () => repos.reimbursements.update(id, safePatch, expectedVersion), (marked) => repos.reimbursements.update(id, cleared, marked._row_version));
+        }
         return repos.reimbursements.update(id, safePatch, expectedVersion);
       },
       async remove(id: string, expectedVersion: number) {
@@ -797,6 +836,7 @@ export function createAuthorizedRepositories(
           throw new AuthorizationError("Part of this has been paid back; ask Ray or an admin to delete it");
         }
         assertVersion("Reimbursements", id, item, expectedVersion);
+        await assertNotStackPaid(id, item.status === "paid");
         return repos.reimbursements.remove(id, expectedVersion);
       },
     },
