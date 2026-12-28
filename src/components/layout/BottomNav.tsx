@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 import { useCurrentUser } from "@/components/providers/AuthProvider";
+import { isAdmin } from "@/lib/auth/types";
 import { canRequestReimbursement, canSeeAllLossReports, canSubmitLossReport } from "@/lib/auth/permissions";
 
 /** Stroked line icons — flat, no fill, so they read in low light without emotional color. */
@@ -45,7 +46,7 @@ const BANKING_ITEMS: { href: string; label: string; icon: ReactNode; also?: stri
   {
     href: "/rollups",
     label: "Stats",
-    also: ["/investments", "/trips"],
+    also: ["/trips"],
     icon: <Icon path={<><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" /></>} />,
   },
 ];
@@ -83,6 +84,13 @@ const PAY_ITEM: { href: string; label: string; icon: ReactNode; also?: string[] 
   ),
 };
 
+/** Admins get their stakes one tap away; anyone else with a stake opens the same page from Stats. */
+const INVEST_ITEM: { href: string; label: string; icon: ReactNode } = {
+  href: "/investments",
+  label: "Invest",
+  icon: <Icon path={<><path d="M3 17l6-6 4 4 8-8" /><path d="M15 7h6v6" /></>} />,
+};
+
 export function BottomNav() {
   const pathname = usePathname();
   const user = useCurrentUser();
@@ -90,6 +98,7 @@ export function BottomNav() {
     ...BANKING_ITEMS,
     ...(canSubmitLossReport(user) || canSeeAllLossReports(user) ? [LOSSES_ITEM] : []),
     ...(canRequestReimbursement(user) ? [PAY_ITEM] : []),
+    ...(isAdmin(user) ? [INVEST_ITEM] : []),
   ];
 
   return (
@@ -102,12 +111,12 @@ export function BottomNav() {
             key={item.href}
             href={item.href}
             aria-current={active ? "page" : undefined}
-            className={`relative flex flex-1 flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium transition-colors ${
+            className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-medium transition-colors ${
               active ? "text-emerald-400" : "text-muted active:text-muted-strong"
             }`}
           >
             {active ? (
-              <span className="absolute inset-x-6 top-0 h-0.5 rounded-full bg-emerald-400" aria-hidden />
+              <span className="absolute inset-x-3 top-0 h-0.5 rounded-full bg-emerald-400" aria-hidden />
             ) : null}
             {item.icon}
             {item.label}

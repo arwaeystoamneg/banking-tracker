@@ -146,7 +146,7 @@ Decisions already made — do not relitigate without asking:
   the fee and the rest goes to `HOUSE` (Ray/Shiva 50/50). Overtime above the fee is covered by the non-fee owners. Expenses skip fee backers:
   `expenseBacking` for trip-derived reimbursement splits, `paysNoCosts` in `fundLedger` for payouts (except Bankroll) and shared costs. A split
   set by hand on a reimbursement is kept as set. Fees only apply to sessions of people on payroll.
-  Investments page (`/investments`, linked from Stats): `investmentsOf` in `src/lib/investments.ts`; a session on a trip whose fund the
+  Investments page (`/investments`, linked from Stats; admins also get an Invest tab): `investmentsOf` in `src/lib/investments.ts`; a session on a trip whose fund the
   person is in counts through the fund's value, others by share, so nothing counts twice.
 
 ### Environment
