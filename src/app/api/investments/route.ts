@@ -6,6 +6,8 @@ import { isAccountRole, isAdmin } from "@/lib/auth/types";
 import { feesOf } from "@/lib/backerFees";
 import { listBackerFees } from "@/lib/backerFeeStore";
 import { cardroomToday } from "@/lib/dates";
+import { listGhosts } from "@/lib/ghostStore";
+import { withGhostNames } from "@/lib/ghosts";
 import { investmentsOf, investors } from "@/lib/investments";
 import { payrollPeople } from "@/lib/payroll";
 import { getRepositories } from "@/lib/repositories";
@@ -25,15 +27,18 @@ export async function GET(request: NextRequest) {
     const wanted = request.nextUrl.searchParams.get("person")?.trim() ?? "";
     if (wanted && !admin) throw new AuthorizationError("Only an admin can see someone else's investments");
 
-    const [repos, team, fundEntries, fees] = await Promise.all([getRepositories(), listTeamMembers(), listFundEntries(), listBackerFees()]);
+    const [repos, team, fundEntries, fees, ghosts] = await Promise.all([getRepositories(), listTeamMembers(), listFundEntries(), listBackerFees(), listGhosts()]);
+    const known = withGhostNames(team, ghosts);
     const [sessions, reimbursements, members] = await Promise.all([repos.sessions.list(), repos.reimbursements.list(), repos.payrollMembers.list()]);
-    const data = { sessions, reimbursements, members, fundEntries, employees: payrollPeople(team, members), feeOf: feesOf(fees) };
-    const people = admin ? investors(data, team) : [];
+    const data = { sessions, reimbursements, members, fundEntries, employees: payrollPeople(team, members), feeOf: feesOf(fees, known) };
+    const people = admin ? investors(data, known) : [];
+    // A ghost shows from the moment it's made, before it has a stake.
+    if (admin) for (const ghost of ghosts) if (!ghost.linked_id && !people.some((person) => person.name.toLowerCase() === ghost.name.toLowerCase())) people.push({ id: "", name: ghost.name });
     const self = { id: user.userId, name: user.name };
     const person = wanted
       ? (people.find((candidate) => candidate.id === wanted.toLowerCase() || candidate.name.toLowerCase() === wanted.toLowerCase()) ?? { id: "", name: wanted })
       : self;
-    return NextResponse.json({ investments: investmentsOf(person, cardroomToday(), data), people }, { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ investments: investmentsOf({ ...person, aliases: person.id ? ghosts.filter((ghost) => ghost.linked_id === person.id.toLowerCase()).map((ghost) => ghost.name) : [] }, cardroomToday(), data), people }, { headers: { "Cache-Control": "no-store" } });
   } catch (err) {
     return apiError(err);
   }

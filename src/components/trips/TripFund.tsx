@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/Button";
+import { useGhosts } from "@/hooks/useGhosts";
 import { useBackerFees } from "@/hooks/useBackerFees";
 import { paysNoCosts } from "@/lib/backerFees";
 import { SharedCostForm, usePaidCosts } from "@/components/trips/SharedCostForm";
@@ -463,7 +464,10 @@ function RecordForm({
   onClose: () => void;
 }) {
   const user = useCurrentUser();
-  const team = useTeam();
+  const accounts = useTeam();
+  const { ghosts } = useGhosts();
+  // A ghost is saved by name: the server drops an id that isn't an account's.
+  const team = [...accounts, ...ghosts.filter((ghost) => !ghost.linked_id).map((ghost) => ({ id: ghost.ghost_id, name: ghost.name }))];
   const [kind, setKind] = useState<FundKind>(startKind);
   const [person, setPerson] = useState<PickedPerson>(NOBODY);
   const [amount, setAmount] = useState("");

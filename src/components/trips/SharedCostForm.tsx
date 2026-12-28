@@ -2,11 +2,11 @@
 
 import { useMemo, useState } from "react";
 import { BackingEditor } from "@/components/backing/BackingEditor";
-import { useTeam } from "@/components/providers/AuthProvider";
 import { Button } from "@/components/ui/Button";
 import { Chip } from "@/components/ui/Chip";
 import { Input } from "@/components/ui/Input";
 import { useBackerFees } from "@/hooks/useBackerFees";
+import { useGhosts } from "@/hooks/useGhosts";
 import { useReimbursements } from "@/hooks/useReimbursements";
 import { useSessions } from "@/hooks/useSessions";
 import { paysNoCosts } from "@/lib/backerFees";
@@ -31,7 +31,7 @@ import {
  * charged to. `missing` is the fund's current owners who haven't had a share of it yet.
  */
 export function usePaidCosts(trip: string, entries: FundEntry[]) {
-  const team = useTeam();
+  const { people: team } = useGhosts();
   const { sessions } = useSessions();
   const { reimbursements } = useReimbursements();
   const { feeOf } = useBackerFees();
@@ -70,7 +70,7 @@ export function SharedCostForm({
   onAdd: (entries: FundEntryCreate[]) => Promise<void>;
   onClose: () => void;
 }) {
-  const team = useTeam();
+  const { people: team } = useGhosts();
   const { sessions } = useSessions();
   const { feeOf } = useBackerFees();
   const costs = usePaidCosts(trip, entries);

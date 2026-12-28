@@ -3,6 +3,7 @@ import { apiError } from "@/lib/api/respond";
 import { AuthorizationError, requireCurrentUser } from "@/lib/auth/session";
 import { listTeamMembers } from "@/lib/auth/accounts";
 import { backerFeeInputSchema } from "@/lib/backerFees";
+import { listPeople } from "@/lib/ghostStore";
 import { listBackerFees, setBackerFee } from "@/lib/backerFeeStore";
 import { canMarkPayrollPaid, canSeeAllPayroll } from "@/lib/payroll";
 
@@ -25,8 +26,11 @@ export async function POST(request: NextRequest) {
     if (!canMarkPayrollPaid(user)) throw new AuthorizationError("Only Ray or an admin can set backer fees");
     const input = backerFeeInputSchema.parse(await request.json());
     const typed = input.person.toLowerCase();
-    const member = (await listTeamMembers()).find((person) => (input.person_id ? person.id === input.person_id.toLowerCase() : person.name.trim().toLowerCase() === typed || person.id === typed));
-    return NextResponse.json(await setBackerFee(member ? { ...input, person: member.name, person_id: member.id } : input, user.name));
+    const team = await listTeamMembers();
+    const people = await listPeople(team);
+    const found = people.find((person) => (input.person_id ? person.id === input.person_id.toLowerCase() : person.name.trim().toLowerCase() === typed || person.id === typed));
+    const member = found && team.find((person) => person.id === found.id);
+    return NextResponse.json(await setBackerFee(member ? { ...input, person: member.name, person_id: member.id } : { ...input, person_id: "" }, user.name, people));
   } catch (err) {
     return apiError(err);
   }

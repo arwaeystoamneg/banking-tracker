@@ -4,6 +4,7 @@ import { useId, useMemo, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { useTeam } from "@/components/providers/AuthProvider";
+import { useGhosts } from "@/hooks/useGhosts";
 import { useSessions } from "@/hooks/useSessions";
 import { useReimbursements } from "@/hooks/useReimbursements";
 import { backingProblem, describeBacking, formatBacking, parseBacking, UNASSIGNED } from "@/lib/backing";
@@ -13,16 +14,19 @@ export function useBackerNames(): string[] {
   const team = useTeam();
   const { sessions } = useSessions();
   const { reimbursements } = useReimbursements();
+  const { ghosts } = useGhosts();
   return useMemo(() => {
     const names = new Map<string, string>();
     const add = (name: string) => {
       const clean = name.trim();
       if (clean && !names.has(clean.toLowerCase())) names.set(clean.toLowerCase(), clean);
     };
-    team.forEach((person) => add(person.name));
+    // An assigned ghost keeps its name in splits, so one person's slips stay under one name.
+    team.forEach((person) => add(ghosts.find((ghost) => ghost.linked_id === person.id)?.name ?? person.name));
+    ghosts.forEach((ghost) => add(ghost.name));
     for (const row of [...sessions, ...reimbursements]) parseBacking(row.backing).forEach((share) => add(share.name));
     return [...names.values()].sort((a, b) => a.localeCompare(b));
-  }, [team, sessions, reimbursements]);
+  }, [team, sessions, reimbursements, ghosts]);
 }
 
 interface Row {

@@ -5,6 +5,7 @@ import { AuthorizationError, InputError, requireCurrentUser } from "@/lib/auth/s
 import { canApproveAccounts, canManageAdmins } from "@/lib/auth/permissions";
 import { reservedIdentities } from "@/lib/auth/accounts";
 import { decideRegisteredAccount, findRegisteredAccount, RegistrationError, toAccountRequest } from "@/lib/auth/registered";
+import { assignableGhost, assignGhost, listGhosts } from "@/lib/ghostStore";
 import { syncFeeWithRole } from "@/lib/backerFeeStore";
 import { NotFoundError } from "@/lib/repositories/types";
 
@@ -12,6 +13,8 @@ export const dynamic = "force-dynamic";
 
 const decisionSchema = z.object({
   decision: z.enum(["approve", "approve_employee", "approve_backer", "decline"]),
+  /** With approve_backer: the ghost backer whose portfolio they get. */
+  ghost_id: z.string().trim().optional(),
 });
 
 /**
@@ -23,10 +26,20 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const user = await requireCurrentUser();
     if (!canApproveAccounts(user)) throw new AuthorizationError("Only Ray or admin can approve accounts");
     const { id } = await params;
-    const { decision } = decisionSchema.parse(await request.json());
+    const { decision, ghost_id } = decisionSchema.parse(await request.json());
     // Once someone is in, their role and access are Ray's to change (the Ranks menu), not every admin's.
     if ((await findRegisteredAccount(id, true))?.status === "approved" && !canManageAdmins(user)) {
       throw new AuthorizationError("This account is already approved; only Ray can change it");
+    }
+    if (decision !== "decline") {
+      // Checked before letting them in. People are matched by name, so a sign-up sharing a ghost's name would get its
+      // portfolio without anyone deciding that.
+      const account = await findRegisteredAccount(id);
+      const namesake = (await listGhosts()).find((ghost) => ghost.name.toLowerCase() === account?.name.trim().toLowerCase() && ghost.linked_id !== id.trim().toLowerCase());
+      if (namesake && !(decision === "approve_backer" && namesake.ghost_id === ghost_id)) {
+        throw new InputError(`There's a ghost backer called ${namesake.name}. Approve them as a backer with that portfolio, or decline and have them sign up under another name.`);
+      }
+      if (ghost_id) await assignableGhost(ghost_id, id.trim().toLowerCase());
     }
     const updated = await decideRegisteredAccount(
       id,
@@ -37,6 +50,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       reservedIdentities(),
     );
     if (!updated) throw new NotFoundError("Accounts", id);
+    if (decision === "approve_backer" && ghost_id) await assignGhost(ghost_id, updated.account_id, user.name);
     if (decision === "approve_backer") await syncFeeWithRole({ id: updated.account_id, name: updated.name }, true, user.name);
     return NextResponse.json(toAccountRequest(updated));
   } catch (err) {

@@ -14,7 +14,7 @@ import { canMarkPayrollPaid } from "@/lib/payroll";
 export function BackerFeesCard() {
   const user = useCurrentUser();
   const team = useTeam();
-  const { rows, setFee, missing } = useBackerFees();
+  const { rows, people: known, setFee, missing } = useBackerFees();
   const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
   const [fee, setFeeText] = useState("");
   const [from, setFrom] = useState(todayDateString());
@@ -22,7 +22,7 @@ export function BackerFeesCard() {
   const [error, setError] = useState("");
   if (!canMarkPayrollPaid(user)) return null;
 
-  const listed = currentFees(rows, todayDateString());
+  const listed = currentFees(rows, todayDateString(), known);
   const has = (id: string, name: string) => listed.some((row) => (id && row.person_id === id) || row.person.toLowerCase() === name.toLowerCase());
   const people = [
     ...listed.map((row) => ({ id: row.person_id, name: row.person, fee: row.fee, from: row.from })),

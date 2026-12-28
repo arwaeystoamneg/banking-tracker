@@ -104,6 +104,7 @@ export function InvestmentsPanel({ selfId }: { selfId: string }) {
             {others.map((candidate) => (
               <option key={candidate.id || candidate.name} value={candidate.id || candidate.name}>
                 {candidate.name}
+                {candidate.id ? "" : " (no account)"}
               </option>
             ))}
           </select>

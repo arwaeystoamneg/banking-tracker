@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { backingProblem, formatBacking, parseBacking, paySlips, splitAmount, UNASSIGNED, type BackingShare, type PaySlip } from "@/lib/backing";
+import { personKeyOf, type Person } from "@/lib/ghosts";
 import { d, Decimal } from "@/lib/decimal";
 import { inputDate, sheetDate } from "@/lib/validation/schemas";
 
@@ -45,27 +46,31 @@ export type FeeOf = (name: string, date: string) => Decimal | null;
 
 export const NO_FEES: FeeOf = () => null;
 
-const clean = (value: string) => value.trim().replace(/\s+/g, " ").toLowerCase();
 const byDate = (a: BackerFee, b: BackerFee) => a.from_date.localeCompare(b.from_date) || a.set_at.localeCompare(b.set_at);
 
-export function feesOf(rows: BackerFee[]): FeeOf {
-  const sorted = [...rows].sort(byDate);
+/** `people` lets a person's other names (an assigned ghost's) find the same fee. */
+export function feesOf(rows: BackerFee[], people: Person[] = []): FeeOf {
+  const keyOf = personKeyOf(people);
+  const sorted = [...rows].sort(byDate).map((row) => ({ ...row, keys: [keyOf(row.person), keyOf(row.person_id)] }));
   return (name, date) => {
-    const key = clean(name);
+    const key = keyOf(name);
     if (!key) return null;
-    const row = sorted.findLast((candidate) => (clean(candidate.person) === key || clean(candidate.person_id) === key) && candidate.from_date <= date);
+    const row = sorted.findLast((candidate) => candidate.keys.includes(key) && candidate.from_date <= date);
     return row?.fee_per_hour == null ? null : d(row.fee_per_hour);
   };
 }
 
 /** Everyone with a fee row, with the row in effect on `date`, by name. */
-export function currentFees(rows: BackerFee[], date: string): { person: string; person_id: string; fee: number | null; from: string }[] {
+export function currentFees(rows: BackerFee[], date: string, known: Person[] = []): { person: string; person_id: string; fee: number | null; from: string }[] {
+  const keyOf = personKeyOf(known);
   const people = new Map<string, BackerFee>();
   for (const row of [...rows].sort(byDate)) {
-    if (row.from_date <= date || !people.has(clean(row.person_id) || clean(row.person))) people.set(clean(row.person_id) || clean(row.person), row);
+    const key = keyOf(row.person_id || row.person);
+    if (row.from_date <= date || !people.has(key)) people.set(key, row);
   }
-  return [...people.values()]
-    .map((row) => ({ person: row.person, person_id: row.person_id, fee: row.fee_per_hour, from: row.from_date }))
+  return [...people]
+    .map(([key, row]) => ({ row, account: known.find((person) => person.id.toLowerCase() === key) }))
+    .map(({ row, account }) => ({ person: account?.name ?? row.person, person_id: account?.id ?? row.person_id, fee: row.fee_per_hour, from: row.from_date }))
     .sort((a, b) => a.person.localeCompare(b.person));
 }
 

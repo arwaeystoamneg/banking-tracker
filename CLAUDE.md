@@ -146,6 +146,11 @@ Decisions already made — do not relitigate without asking:
   the fee and the rest goes to `HOUSE` (Ray/Shiva 50/50). Overtime above the fee is covered by the non-fee owners. Expenses skip fee backers:
   `expenseBacking` for trip-derived reimbursement splits, `paysNoCosts` in `fundLedger` for payouts (except Bankroll) and shared costs. A split
   set by hand on a reimbursement is kept as set. Fees only apply to sessions of people on payroll.
+  Ghost backers (2026-12-28): portfolios for people with no account yet (`GhostBackers` tab: `ghost_id · name · linked_id · …`,
+  `src/lib/ghosts.ts`, managed on /investments). A ghost is only a name used in splits, funds and fees. `linked_id` gives it to a backer
+  account (from the card, or while approving a sign-up); rows are never rewritten. Instead reads resolve either name to the account:
+  `listFundEntries` stamps the account id, `feesOf`/`currentFees` take `withGhostNames(team, ghosts)`, `investmentsOf` takes `aliases`.
+  A sign-up sharing a ghost's name can only be approved together with that ghost.
   Investments page (`/investments`, linked from Stats; admins also get an Invest tab): `investmentsOf` in `src/lib/investments.ts`; a session on a trip whose fund the
   person is in counts through the fund's value, others by share, so nothing counts twice.
 

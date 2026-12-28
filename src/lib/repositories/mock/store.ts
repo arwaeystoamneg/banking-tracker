@@ -33,6 +33,8 @@ export interface MockTables {
   tripFund: Record<string, unknown>[];
   /** Backer fees (server-only, see src/lib/backerFeeStore.ts). */
   backerFees: Record<string, unknown>[];
+  /** Ghost backers (server-only, see src/lib/ghostStore.ts). */
+  ghostBackers: Record<string, unknown>[];
 }
 
 const TABLE_NAMES: (keyof MockTables)[] = [
@@ -56,6 +58,7 @@ const TABLE_NAMES: (keyof MockTables)[] = [
   "trips",
   "tripFund",
   "backerFees",
+  "ghostBackers",
 ];
 
 const STORE_PATH = path.join(process.cwd(), ".data", "mock-store.json");

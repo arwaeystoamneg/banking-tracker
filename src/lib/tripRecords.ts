@@ -5,6 +5,7 @@ import { ConflictError, NotFoundError, type CrudRepository } from "@/lib/reposit
 import type { Repositories } from "@/lib/repositories/types";
 import type { TeamMember } from "@/lib/auth/types";
 import type { Reimbursement, Session } from "@/lib/validation/schemas";
+import { listGhosts, listPeople } from "@/lib/ghostStore";
 import { listBackerFees } from "@/lib/backerFeeStore";
 import { expenseBacking, feesOf, paysNoCosts, type FeeOf } from "@/lib/backerFees";
 import { reimbursementTrip } from "@/lib/reimbursementTrip";
@@ -125,8 +126,14 @@ export async function startTrip(
   );
 }
 
-export async function listFundEntries(trip?: string): Promise<FundEntry[]> {
-  const rows = await (await fundStore()).list();
+/**
+ * A trip's fund entries (every trip's without a name). Money recorded for a ghost that now has an account comes back
+ * under the account, so it's one owner; `raw` gives the rows as stored, for backups.
+ */
+export async function listFundEntries(trip?: string, raw = false): Promise<FundEntry[]> {
+  const [stored, ghosts] = await Promise.all([(await fundStore()).list(), raw ? [] : listGhosts()]);
+  const linked = new Map(ghosts.filter((ghost) => ghost.linked_id).map((ghost) => [ghost.name.toLowerCase(), ghost.linked_id]));
+  const rows = linked.size === 0 ? stored : stored.map((row) => (!row.person_id && linked.has(row.person.toLowerCase()) ? { ...row, person_id: linked.get(row.person.toLowerCase())! } : row));
   return trip ? rows.filter((row) => tripKey(row.trip) === tripKey(trip)) : rows;
 }
 
@@ -162,13 +169,14 @@ export async function removeFundEntry(id: string, expectedVersion: number): Prom
 }
 
 /** The backer name a fund owner already goes by in the sheet ("Ray"), so their slips stay one person. */
-function backerSpeller(sessions: Session[], team: TeamMember[]) {
+function backerSpeller(sessions: Session[], team: { id: string; name: string }[]) {
   const used = new Map<string, string>();
   for (const session of sessions) for (const share of parseBacking(session.backing)) used.set(share.name.toLowerCase(), share.name);
   return (share: FundShare): string => {
     const id = share.key.startsWith("name:") ? "" : share.key;
-    const member = team.find((candidate) => candidate.id === id);
-    for (const candidate of [id, member?.name ?? "", share.name]) {
+    const known = team.filter((candidate) => candidate.id === id);
+    const member = known[0];
+    for (const candidate of [id, ...known.map((person) => person.name), share.name]) {
       const found = candidate && used.get(candidate.toLowerCase());
       if (found) return found;
     }
@@ -181,7 +189,7 @@ export function fundBackingFor(
   trip: string,
   entries: FundEntry[],
   sessions: Session[],
-  team: TeamMember[],
+  team: { id: string; name: string }[],
   feeOf: FeeOf,
 ): Map<string, string> {
   const { snapshots } = fundLedger(entries, fundSessions(sessions, trip), paysNoCosts(feeOf));
@@ -200,7 +208,7 @@ function anySlipPaid(session: Session): boolean {
 }
 
 /** Who pays an expense of the trip on a date: its owners who aren't on a fee. The fund's owners if it backs the trip and has any, else the split all its sessions share. */
-function tripBackingOn(trip: string, date: string, record: TripRecord | null, entries: FundEntry[], sessions: Session[], team: TeamMember[], feeOf: FeeOf): string {
+function tripBackingOn(trip: string, date: string, record: TripRecord | null, entries: FundEntry[], sessions: Session[], team: { id: string; name: string }[], feeOf: FeeOf): string {
   if (record?.fund_backs) {
     const probe = { session_id: "__probe__", date, time_in: "23:59", trip, buy_in: 0, buy_out: null } as unknown as Session;
     const fromFund = fundBackingFor(trip, entries, [...sessions, probe], team, feeOf).get("__probe__");
@@ -236,12 +244,12 @@ async function saveBackings(
  */
 export async function applyFundBacking(trip: string, repos: Repositories, team: TeamMember[]): Promise<{ updated: number; skippedPaid: number; reimbursements: number; missed: number }> {
   const record = await getTripRecord(trip);
-  const [entries, sessions, reimbursements, fees] = await Promise.all([listFundEntries(trip), repos.sessions.list(), repos.reimbursements.list(), listBackerFees()]);
-  const feeOf = feesOf(fees);
+  const [entries, sessions, reimbursements, fees, people] = await Promise.all([listFundEntries(trip), repos.sessions.list(), repos.reimbursements.list(), listBackerFees(), listPeople(team)]);
+  const feeOf = feesOf(fees, people);
   const sessionEdits: { id: string; patch: { backing: string }; expectedVersion: number }[] = [];
   let skippedPaid = 0;
   if (record?.fund_backs) {
-    const wanted = fundBackingFor(trip, entries, sessions, team, feeOf);
+    const wanted = fundBackingFor(trip, entries, sessions, people, feeOf);
     for (const session of sessions) {
       const backing = wanted.get(session.session_id);
       if (!backing || tripKey(session.trip ?? "") !== tripKey(trip)) continue;
@@ -260,7 +268,7 @@ export async function applyFundBacking(trip: string, repos: Repositories, team: 
   for (const item of reimbursements) {
     // A reimbursement someone has already paid part of keeps its split.
     if (item.status !== "owed" || item.backer_paid?.trim() || tripKey(reimbursementTrip(item, current)) !== tripKey(trip)) continue;
-    const backing = tripBackingOn(trip, item.date, record, entries, current, team, feeOf);
+    const backing = tripBackingOn(trip, item.date, record, entries, current, people, feeOf);
     if (!backing || backing === item.backing) continue;
     reimbursementEdits.push({ id: item.reimbursement_id, patch: { backing }, expectedVersion: item._row_version });
   }
@@ -277,8 +285,8 @@ export async function tripBackingForReimbursement(
 ): Promise<string> {
   const trip = reimbursementTrip(item, sessions);
   if (!trip) return "";
-  const [record, entries, fees] = await Promise.all([getTripRecord(trip), listFundEntries(trip), listBackerFees()]);
-  return tripBackingOn(trip, item.date, record, entries, sessions, team, feesOf(fees));
+  const [record, entries, fees, people] = await Promise.all([getTripRecord(trip), listFundEntries(trip), listBackerFees(), listPeople(team)]);
+  return tripBackingOn(trip, item.date, record, entries, sessions, people, feesOf(fees, people));
 }
 
 /**
@@ -288,7 +296,7 @@ export async function tripBackingForReimbursement(
 export async function fundBackingForNewSession(trip: string, session: { session_id: string; date: string; time_in: string }, sessions: Session[], team: TeamMember[]): Promise<string> {
   const record = await getTripRecord(trip);
   if (!record?.fund_backs) return "";
-  const [entries, fees] = await Promise.all([listFundEntries(trip), listBackerFees()]);
+  const [entries, fees, people] = await Promise.all([listFundEntries(trip), listBackerFees(), listPeople(team)]);
   const probe = { ...session, trip, buy_in: 0, buy_out: null } as unknown as Session;
-  return fundBackingFor(trip, entries, [...sessions, probe], team, feesOf(fees)).get(session.session_id) ?? "";
+  return fundBackingFor(trip, entries, [...sessions, probe], people, feesOf(fees, people)).get(session.session_id) ?? "";
 }

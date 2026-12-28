@@ -80,10 +80,10 @@ export interface InvestmentData {
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 const cents = (value: Decimal) => value.toDecimalPlaces(2).toNumber();
 
-/** `person.id` is "" for an outside backer who has no account. */
-export function investmentsOf(person: { id: string; name: string }, today: string, data: InvestmentData): Investments {
+/** `person.id` is "" for a backer who has no account; `aliases` are the names of ghosts that became theirs. */
+export function investmentsOf(person: { id: string; name: string; aliases?: string[] }, today: string, data: InvestmentData): Investments {
   const { sessions, reimbursements, employees, members, fundEntries, feeOf } = data;
-  const isMe = (name: string) => same(name, person.name) || (person.id !== "" && same(name, person.id));
+  const isMe = (name: string) => same(name, person.name) || (person.id !== "" && same(name, person.id)) || (person.aliases ?? []).some((alias) => same(name, alias));
   const zero = d(0);
 
   // Funds first: a session on a trip whose fund they're in already counts in the fund's value.
@@ -199,7 +199,7 @@ export function investmentsOf(person: { id: string; name: string }, today: strin
 }
 
 /** Everyone with a stake (a backer of a session or reimbursement, or in a fund), as admins pick from. */
-export function investors(data: Pick<InvestmentData, "sessions" | "reimbursements" | "fundEntries">, team: TeamMember[]): { id: string; name: string }[] {
+export function investors(data: Pick<InvestmentData, "sessions" | "reimbursements" | "fundEntries">, team: { id: string; name: string }[]): { id: string; name: string }[] {
   const found = new Map<string, { id: string; name: string }>();
   const add = (name: string, id = "") => {
     const typed = name.trim();
@@ -207,7 +207,7 @@ export function investors(data: Pick<InvestmentData, "sessions" | "reimbursement
     const member = team.find((person) => (id && person.id === id.toLowerCase()) || same(person.name, typed) || same(person.id, typed));
     const key = member?.id ?? typed.toLowerCase();
     // The name used in splits when it isn't the account's own ("Ray" for Ray Tang) still matches by id.
-    if (!found.has(key)) found.set(key, member ? { id: member.id, name: member.name } : { id: "", name: typed });
+    if (!found.has(key)) found.set(key, member ? { id: member.id, name: team.find((person) => person.id === member.id)!.name } : { id: "", name: typed });
   };
   for (const row of [...data.sessions, ...data.reimbursements]) for (const share of parseBacking(row.backing)) add(share.name);
   for (const entry of data.fundEntries) if (entry.kind === "contribution" && entry.status !== "pending") add(entry.person, entry.person_id);

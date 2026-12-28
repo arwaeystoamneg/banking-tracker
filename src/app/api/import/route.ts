@@ -18,6 +18,7 @@ import {
   sessionSchema,
   sidebetSchema,
 } from "@/lib/validation/schemas";
+import { ghostSchema } from "@/lib/ghosts";
 import { backerFeeSchema } from "@/lib/backerFees";
 import { fundEntrySchema, tripRecordSchema } from "@/lib/tripFund";
 import { apiError } from "@/lib/api/respond";
@@ -44,6 +45,7 @@ const snapshotSchema = z.object({
   trips: z.array(tripRecordSchema).optional(),
   tripFund: z.array(fundEntrySchema).optional(),
   backerFees: z.array(backerFeeSchema).optional(),
+  ghostBackers: z.array(ghostSchema).optional(),
 });
 
 /**
@@ -66,7 +68,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const snapshot = snapshotSchema.parse(body);
     // Snapshots never contain sign-ups (password hashes aren't exported), so keep the ones already here.
-    replaceMockStore({ ...snapshot, accounts: getMockStore().accounts, admins: getMockStore().admins, ranks: getMockStore().ranks, trips: snapshot.trips ?? getMockStore().trips, tripFund: snapshot.tripFund ?? getMockStore().tripFund, backerFees: snapshot.backerFees ?? getMockStore().backerFees });
+    replaceMockStore({ ...snapshot, accounts: getMockStore().accounts, admins: getMockStore().admins, ranks: getMockStore().ranks, trips: snapshot.trips ?? getMockStore().trips, tripFund: snapshot.tripFund ?? getMockStore().tripFund, backerFees: snapshot.backerFees ?? getMockStore().backerFees, ghostBackers: snapshot.ghostBackers ?? getMockStore().ghostBackers });
     return NextResponse.json({ ok: true });
   } catch (err) {
     return apiError(err);

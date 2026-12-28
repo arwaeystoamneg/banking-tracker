@@ -398,6 +398,16 @@ export const BACKER_FEES_TAB: TabConfig = {
   booleanFields: [],
 };
 
+/** Portfolios for backers without an account yet. Server-only. See src/lib/ghosts.ts. */
+export const GHOST_BACKERS_TAB: TabConfig = {
+  tabName: "GhostBackers",
+  idField: "ghost_id",
+  headers: ["ghost_id", "name", "linked_id", "created_by", "created_at", "linked_by", "linked_at", "_row_version"],
+  numberFields: ["_row_version"],
+  nullableNumberFields: [],
+  booleanFields: [],
+};
+
 export const ALL_TABS = [
   GAMES_TAB,
   SIDEBETS_TAB,
@@ -419,4 +429,5 @@ export const ALL_TABS = [
   TRIPS_TAB,
   TRIP_FUND_TAB,
   BACKER_FEES_TAB,
+  GHOST_BACKERS_TAB,
 ];
