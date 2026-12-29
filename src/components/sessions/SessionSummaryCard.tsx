@@ -34,7 +34,6 @@ export function EndSessionCard({ session }: { session: Session }) {
   const { update } = useSessions();
   const [buyOut, setBuyOut] = useState(session.buy_out === null ? "" : String(session.buy_out));
   const [timeOut, setTimeOut, timeOutForSave] = useLiveTime(session.time_out);
-  const [showSwing, setShowSwing] = useState(false);
   const [lowStack, setLowStack] = useState("");
   const [highStack, setHighStack] = useState("");
   const [closing, setClosing] = useState(false);
@@ -94,22 +93,16 @@ export function EndSessionCard({ session }: { session: Session }) {
           <Input type="time" value={timeOut} onChange={(event) => setTimeOut(event.target.value)} />
         </label>
       </div>
-      {showSwing ? (
-        <div className="grid grid-cols-2 gap-2">
-          <label className="space-y-1 text-xs text-muted">
-            Lowest stack
-            <Input value={lowStack} onChange={(event) => setLowStack(event.target.value)} inputMode="decimal" placeholder="Rough is fine" />
-          </label>
-          <label className="space-y-1 text-xs text-muted">
-            Highest stack
-            <Input value={highStack} onChange={(event) => setHighStack(event.target.value)} inputMode="decimal" placeholder="Rough is fine" />
-          </label>
-        </div>
-      ) : (
-        <button type="button" onClick={() => setShowSwing(true)} className="text-xs text-muted underline underline-offset-4 active:text-foreground">
-          Add lowest / highest stack (optional, rough is fine)
-        </button>
-      )}
+      <div className="grid grid-cols-2 gap-2">
+        <label className="space-y-1 text-xs text-muted">
+          Lowest stack (optional)
+          <Input value={lowStack} onChange={(event) => setLowStack(event.target.value)} inputMode="decimal" placeholder="Rough is fine" />
+        </label>
+        <label className="space-y-1 text-xs text-muted">
+          Highest stack (optional)
+          <Input value={highStack} onChange={(event) => setHighStack(event.target.value)} inputMode="decimal" placeholder="Rough is fine" />
+        </label>
+      </div>
       {preview ? (
         <p className="text-sm text-muted">
           Result{" "}

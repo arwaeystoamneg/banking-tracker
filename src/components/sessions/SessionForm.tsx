@@ -217,11 +217,11 @@ export function SessionForm({ session }: { session?: Session }) {
             <Input type="time" value={timeOut} onChange={(e) => setTimeOut(e.target.value)} />
           </label>
           <label className="block space-y-1">
-            <span className={LABEL}>Lowest stack</span>
+            <span className={LABEL}>Lowest (optional)</span>
             <Input value={lowStack} onChange={(e) => setLowStack(e.target.value)} inputMode="decimal" placeholder="Rough is fine" />
           </label>
           <label className="block space-y-1">
-            <span className={LABEL}>Highest stack</span>
+            <span className={LABEL}>Highest (optional)</span>
             <Input value={highStack} onChange={(e) => setHighStack(e.target.value)} inputMode="decimal" placeholder="Rough is fine" />
           </label>
         </div>
