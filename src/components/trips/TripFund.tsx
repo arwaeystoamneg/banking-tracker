@@ -19,6 +19,7 @@ import { formatMoney, parseMoneyInput } from "@/lib/decimal";
 import { describeBacking } from "@/lib/backing";
 import { formatDateForDisplay, todayDateString } from "@/lib/dates";
 import {
+  CAP,
   FUND_CATEGORIES,
   FUND_KIND_LABELS,
   fundLedger,
@@ -33,7 +34,7 @@ type RecordKind = (typeof ENTERED_KINDS)[number];
 const RECORD_KINDS: RecordKind[] = ["contribution", "action", "payout", "shared", "pledge", "refund", "income"];
 const KIND_HINTS: Record<RecordKind, string> = {
   contribution: "Someone sent money into the fund.",
-  action: "Someone puts in money but always has the same percent of each session, whatever the stack is worth. They're out once they've lost a set amount.",
+  action: "Limit someone's percent of each session (a cap), or give them the same percent whatever the stack is worth. The other owners take the rest.",
   payout: "The fund paid for something. Pick who got it if it went to a person. Wages, fees and reimbursements come off by themselves.",
   shared: "Some of you already paid for this (like housing). Everyone in the fund gets charged their share, and whoever paid gets credited.",
   pledge: "How much you're asking this person to put in. It isn't money yet; they show as owing until they send it.",
@@ -252,7 +253,7 @@ export function TripFund({ trip }: { trip: string }) {
             ))}
           </div>
           <p className="text-xs text-muted">
-            Share = their part of the next session. {owners.some((m) => m.fixed?.active) ? "Fixed percents come off first; the rest is split by what everyone else owns. " : ""}Money put in later buys in at the fund&apos;s value that day, so wins and losses before then stay
+            Share = their part of the next session. {owners.some((m) => m.fixed?.active) ? "Capped and fixed percents come off first; the rest is split by what everyone else owns. " : ""}Money put in later buys in at the fund&apos;s value that day, so wins and losses before then stay
             with whoever owned it.
           </p>
         </div>
@@ -442,7 +443,7 @@ function History({ entries, uncounted, lumped, canEdit, onRemove }: { entries: F
               <div className="flex shrink-0 items-center gap-2">
                 <p className={`num text-sm font-semibold ${tone}`}>
                   {sign}
-                  {entry.kind === "action" ? (entry.action_pct ? `${entry.action_pct}%` : "ended") : formatMoney(entry.amount)}
+                  {entry.kind === "action" ? (entry.action_pct ? `${entry.category === CAP ? "max " : ""}${entry.action_pct}%` : entry.category === CAP ? "lifted" : "ended") : formatMoney(entry.amount)}
                 </p>
                 {canEdit ? (
                   <button

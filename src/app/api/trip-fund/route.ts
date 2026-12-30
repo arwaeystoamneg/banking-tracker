@@ -47,7 +47,7 @@ async function checkAction(entry: NewEntry, team: TeamMember[]): Promise<void> {
   const entries = await listFund(repos, team, entry.trip);
   const probe: FundEntry = { ...entry, ...fundPerson(entry, team), entry_id: "__new__", recorded_by: "", recorded_at: new Date().toISOString(), status: "", _row_version: 1 };
   const { summary } = fundLedger([...entries, probe], fundSessions(await repos.sessions.list(), entry.trip), paysNoCosts(feesOf(fees, people)));
-  const taken = summary.members.reduce((sum, m) => sum + (m.fixed?.active ? m.fixed.pct : 0), 0);
+  const taken = summary.members.reduce((sum, m) => sum + (m.fixed?.active && !m.fixed.cap ? m.fixed.pct : 0), 0);
   if (taken >= 100) throw new InputError(`Fixed deals would add up to ${taken}% of the action. Leave some for the other owners.`);
 }
 

@@ -8,7 +8,8 @@ import { useCurrentUser } from "@/components/providers/AuthProvider";
 import { useBackerFees } from "@/hooks/useBackerFees";
 import { formatDateForDisplay, todayDateString } from "@/lib/dates";
 import { formatMoney, parseMoneyInput, type Decimal } from "@/lib/decimal";
-import type { FixedAction, FundEntryCreate } from "@/lib/tripFund";
+import { CAP, type FixedAction, type FundEntryCreate } from "@/lib/tripFund";
+import { Chip } from "@/components/ui/Chip";
 
 /** Under someone's name in "Who owns it": how close a fixed deal is to its limit, or that it's over. */
 export function FixedActionStatus({ fixed, left }: { fixed: FixedAction; left: Decimal }) {
@@ -23,12 +24,12 @@ export function FixedActionStatus({ fixed, left }: { fixed: FixedAction; left: D
   }
   return (
     <p className="num text-xs text-muted">
-      Fixed {fixed.pct}% · {fixed.limit.greaterThan(0) ? `out after losing ${formatMoney(fixed.limit)} (${formatMoney(fixed.lost.isNegative() ? 0 : fixed.lost)} so far)` : "no loss limit"}
+      {fixed.cap ? `Capped at ${fixed.pct}%` : `Fixed ${fixed.pct}%`} · {fixed.limit.greaterThan(0) ? `out after losing ${formatMoney(fixed.limit)} (${formatMoney(fixed.lost.isNegative() ? 0 : fixed.lost)} so far)` : "no loss limit"}
     </p>
   );
 }
 
-/** Ray or an admin: give someone a fixed percent of every session, with a loss limit. Again for the same person changes it. */
+/** Ray or an admin: cap someone's share, or give them a fixed percent of every session, with a loss limit. Again for the same person changes it. */
 export function FixedActionForm({
   trip,
   people,
@@ -43,6 +44,7 @@ export function FixedActionForm({
   const user = useCurrentUser();
   const { feeOf } = useBackerFees();
   const [person, setPerson] = useState<PickedPerson>({ id: "", name: "", other: false });
+  const [cap, setCap] = useState(true);
   const [money, setMoney] = useState("");
   const [pct, setPct] = useState("");
   const [limit, setLimit] = useState("");
@@ -60,7 +62,7 @@ export function FixedActionForm({
   async function save(e: React.FormEvent) {
     e.preventDefault();
     if (!person.name.trim()) return setError("Pick who this is.");
-    if (!percentOk) return setError("Enter their percent of the action, like 10. Use 0 to end a deal.");
+    if (!percentOk) return setError("Enter their percent of the action, like 10. Use 0 to end it.");
     if (!(amount >= 0)) return setError("Enter what they're putting in, like 10k, or leave it blank.");
     if (!(loss >= 0)) return setError("Enter the loss that takes them out, like 2k, or leave it blank for no limit.");
     setSaving(true);
@@ -68,7 +70,7 @@ export function FixedActionForm({
     setError("");
     const who = { trip, date, person: person.name.trim(), person_id: person.id };
     try {
-      await onAdd([{ ...who, kind: "action", amount: loss, action_pct: percent }, ...(amount > 0 ? [{ ...who, kind: "contribution" as const, amount }] : [])]);
+      await onAdd([{ ...who, kind: "action", category: cap ? CAP : "", amount: loss, action_pct: percent }, ...(amount > 0 ? [{ ...who, kind: "contribution" as const, amount }] : [])]);
       setSaved(true);
       setMoney("");
     } catch (err) {
@@ -87,9 +89,13 @@ export function FixedActionForm({
   return (
     <form onSubmit={save} className="space-y-3">
       <PersonPicker label="Who" people={people} meId={user.userId ?? ""} value={person} onChange={(next) => { setPerson(next); setSaved(false); }} disabled={saving} />
+      <div className="flex gap-2">
+        <Chip active={cap} onClick={() => { setCap(true); setSaved(false); }}>At most (cap)</Chip>
+        <Chip active={!cap} onClick={() => { setCap(false); setSaved(false); }}>Always exactly</Chip>
+      </div>
       <div className="grid grid-cols-2 gap-2">
         {field("Money they're adding", money, setMoney, "10k")}
-        {field("Percent of the action", pct, setPct, "10")}
+        {field(cap ? "Most they can have (%)" : "Percent of the action", pct, setPct, "10")}
         {field("Out after losing (optional)", limit, setLimit, "2k")}
         <label className="block space-y-1 text-xs text-muted">
           Starting
@@ -98,12 +104,14 @@ export function FixedActionForm({
       </div>
       {person.name && percentOk && percent > 0 ? (
         <p className="text-xs text-muted">
-          {person.name} gets {percent}% of every win and loss from that day&apos;s first session; the other owners split the rest.{" "}
-          {fee ? `They pay ${percent}% of their $${fee.toString()}/h fee, and no expenses.` : `They aren't on an hourly fee, so they pay ${percent}% of player pay and expenses.`}{" "}
+          {cap
+            ? `From that day's first session, ${person.name} has their usual share by money, but never more than ${percent}% of a win or loss. The other owners take the rest.`
+            : `${person.name} gets ${percent}% of every win and loss from that day's first session; the other owners split the rest.`}{" "}
+          {cap ? "Fees and costs follow that share." : fee ? `They pay ${percent}% of their $${fee.toString()}/h fee, and no expenses.` : `They aren't on an hourly fee, so they pay ${percent}% of player pay and expenses.`}{" "}
           {loss > 0 ? `Once they've lost ${formatMoney(loss)}, costs included, they have no part in the next session. One big session can take them past it.` : ""}
         </p>
       ) : null}
-      <p className="text-xs text-muted">To change a deal, enter it again with no money. 0% ends it.</p>
+      <p className="text-xs text-muted">To change it, enter it again with no money. {cap ? "0% lifts the cap." : "0% ends it."}</p>
       {error ? <p className="text-xs text-red-400">{error}</p> : null}
       {saved ? <p className="text-xs text-emerald-400">Saved.</p> : null}
       <div className="flex gap-2">

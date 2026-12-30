@@ -14,6 +14,7 @@ import { payrollPeople } from "@/lib/payroll";
 import { setAsideEntries, stackEntryId } from "@/lib/stackPay";
 import { normalizeBacking, parseBacking } from "@/lib/backing";
 import {
+  CAP,
   fundEntrySchema,
   fundLedger,
   fundSessions,
@@ -148,7 +149,7 @@ export async function addFundEntry(entry: FundEntryCreate, recordedBy: string, p
       person: entry.person ?? "",
       person_id: entry.person_id ?? "",
       note: entry.note ?? "",
-      category: entry.kind === "payout" || entry.kind === "shared" ? entry.category || "Other" : "",
+      category: entry.kind === "payout" || entry.kind === "shared" ? entry.category || "Other" : entry.kind === "action" && entry.category === CAP ? CAP : "",
       paid_by: entry.kind === "shared" ? normalizeBacking(entry.paid_by ?? "") : "",
       reimbursement_id: entry.kind === "shared" ? (entry.reimbursement_id ?? "") : "",
       session_id: "",

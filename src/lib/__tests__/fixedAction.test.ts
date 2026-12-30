@@ -78,6 +78,52 @@ describe("fixed action", () => {
     expect([mine.totals.result, mine.totals.sessionCosts, mine.totals.net, mine.funds[0].fixed!.active]).toEqual([-1960, 42.5, -2002.5, false]);
   });
 
+  describe("cap", () => {
+    const cap = (person: string, pct: number, date?: string, limit = 0) => row("action", person, limit, date, { action_pct: pct, category: "Cap" });
+    const start = [row("contribution", "Ray", 8000), row("contribution", "Shiva", 8000), row("contribution", "Kevin", 4000)];
+
+    it("holds a share at the cap from its date, and changes nothing before", () => {
+      const ledger = fundLedger([...start, cap("Kevin", 10, "2026-12-03")], [game("a", 2, 1000), game("b", 3, -2000)]);
+      expect(pcts(ledger, "a")).toEqual({ Ray: 40, Shiva: 40, Kevin: 20 });
+      expect(pcts(ledger, "b")).toEqual({ Kevin: 10, Ray: 45, Shiva: 45 });
+      expect(worth(ledger)).toEqual({ Ray: 7500, Shiva: 7500, Kevin: 4000 });
+    });
+
+    it("is their ordinary share when that's under the cap", () => {
+      const ledger = fundLedger([row("contribution", "Ray", 38000), row("contribution", "Kevin", 2000), cap("Kevin", 10)], [game("a", 2, 4000), game("b", 3, -44000)]);
+      expect(pcts(ledger, "a")).toEqual({ Kevin: 5, Ray: 95 });
+      expect(worth(ledger)).toEqual({ Ray: 0, Kevin: 0 });
+      expect(ledger.summary.members.find((m) => m.name === "Kevin")!.fixed!.active).toBe(true);
+    });
+
+    it("splits what two capped people can't take among the rest, pushing one over its cap if need be", () => {
+      const entries = [row("contribution", "Ray", 9000), row("contribution", "Shiva", 9000), cap("Harry", 10), row("contribution", "Harry", 10000), cap("Kevin", 10), row("contribution", "Kevin", 2500)];
+      const ledger = fundLedger(entries, [game("a", 2, -1000)]);
+      // By money Kevin is 8.2% of everything, but 11% of what's left once Harry stops at 10%.
+      expect(pcts(ledger, "a")).toEqual({ Harry: 10, Kevin: 10, Ray: 40, Shiva: 40 });
+      expect(ledger.summary.balance.toNumber()).toBe(29500);
+      expect(ledger.summary.members.reduce((sum, m) => sum + m.share.toNumber(), 0)).toBeCloseTo(1, 9);
+    });
+
+    it("waits for money that hasn't come in, still counts after everything is returned, and can be lifted", () => {
+      const early = [row("contribution", "Ray", 10000), cap("Harry", 10), row("contribution", "Harry", 10000, "2026-12-03")];
+      expect(pcts(fundLedger(early, [game("a", 2, 0), game("b", 4, 0)]), "a")).toEqual({ Ray: 100 });
+      expect(pcts(fundLedger(early, [game("b", 4, 0)]), "b")).toEqual({ Harry: 10, Ray: 90 });
+      const again = [...early, row("refund", "Harry", 10000, "2026-12-04"), row("contribution", "Harry", 5000, "2026-12-05")];
+      expect(pcts(fundLedger(again, [game("c", 6, 0)]), "c")).toEqual({ Harry: 10, Ray: 90 });
+      const lifted = fundLedger([...early, cap("Harry", 0, "2026-12-05")], [game("b", 4, 1000), game("c", 6, 0)]);
+      expect(worth(lifted)).toEqual({ Ray: 10900, Harry: 10100 });
+      expect(pcts(lifted, "c")).toEqual({ Ray: 51.905, Harry: 48.095 });
+      expect(lifted.summary.members.find((m) => m.name === "Harry")!.fixed).toBeNull();
+    });
+
+    it("can still have a loss limit", () => {
+      const ledger = fundLedger([...start, cap("Kevin", 10, "2026-12-01", 1000)], [game("a", 2, -10000), game("b", 3, 500)]);
+      expect(pcts(ledger, "b")).toEqual({ Ray: 50, Shiva: 50 });
+      expect(worth(ledger).Kevin).toBe(3000);
+    });
+  });
+
   it("needs a percent under 100, and only a deal may have no amount", () => {
     const entry = { trip: "T", date: "2026-12-01", person: "Max" };
     expect(fundEntryCreateSchema.safeParse({ ...entry, kind: "action", amount: 0, action_pct: 10 }).success).toBe(true);

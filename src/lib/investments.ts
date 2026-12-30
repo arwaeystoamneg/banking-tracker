@@ -44,7 +44,7 @@ export interface FundStake {
   worth: number;
   share: number;
   /** Set when they have a fixed percent of the action instead of a share by what they put in. */
-  fixed: { pct: number; limit: number; lost: number; active: boolean } | null;
+  fixed: { pct: number; cap: boolean; limit: number; lost: number; active: boolean } | null;
   /** Worth now + returned − put in. Only costs paid from the fund itself are already in it. */
   gain: number;
 }
@@ -130,7 +130,7 @@ export function investmentsOf(person: { id: string; name: string; aliases?: stri
       returned: cents(total((m) => m.refunded)),
       worth: cents(total((m) => m.dueBack)),
       share: total((m) => m.share).toNumber(),
-      fixed: ((deal) => (deal ? { pct: deal.pct, limit: cents(deal.limit), lost: cents(deal.lost), active: deal.active } : null))(mine.find((m) => m.fixed)?.fixed),
+      fixed: ((deal) => (deal ? { pct: deal.pct, cap: deal.cap, limit: cents(deal.limit), lost: cents(deal.lost), active: deal.active } : null))(mine.find((m) => m.fixed)?.fixed),
       gain: cents(gain),
     });
     // A shared cost they paid that isn't one of the app's reimbursements: the fund credits it, so it counts as spent here.

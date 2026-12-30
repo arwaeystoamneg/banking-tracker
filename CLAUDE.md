@@ -268,7 +268,8 @@ instead of units; `amount` is the loss limit. Their money is a dollar stake (`st
 `summary.balance` is both. Snapshots (so backers) are fixed percents first, then units over the rest. Once their losses, costs included,
 reach the limit (or the money is gone) the deal stops from the next session and only a new `action` row restarts it; what's left shows as
 owed back until a refund is recorded. Fees work as for any backer (percent × rate). Per trip. An owner given a deal keeps their units' worth as
-the stake. They take no part in `shared` costs. One session can take them past the limit: it's checked after each session and its pay.
+the stake. They take no part in `shared` costs. With category `Cap` the row is a ceiling instead (2026-12-30): share by money like any owner,
+never above `action_pct`; the excess goes to the others by money (`fixedDeals` water-fills); 0% turns their stake back into units; being broke doesn't end it. One session can take them past the limit: it's checked after each session and its pay.
 Anyone on the team can send in their own contribution (status pending) until Ray/admin confirms it; only Ray/admin record
 anything else. `fund_backs` on: each unpaid session of the trip gets backers = owners' shares when it started (backer names
 reuse the sheet's spelling, e.g. "Ray"), so pay slips go to the owners; reapplied after every fund change by Ray/admin, on
