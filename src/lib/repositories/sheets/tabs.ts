@@ -384,9 +384,10 @@ export const TRIP_FUND_TAB: TabConfig = {
     "reimbursement_id",
     "session_id",
     "charges",
+    "action_pct",
   ],
   numberFields: ["amount", "_row_version"],
-  nullableNumberFields: [],
+  nullableNumberFields: ["action_pct"],
   booleanFields: [],
 };
 

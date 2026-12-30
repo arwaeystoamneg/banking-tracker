@@ -153,6 +153,7 @@ export async function addFundEntry(entry: FundEntryCreate, recordedBy: string, p
       reimbursement_id: entry.kind === "shared" ? (entry.reimbursement_id ?? "") : "",
       session_id: "",
       charges: "",
+      action_pct: entry.kind === "action" ? (entry.action_pct ?? 0) : null,
       recorded_by: recordedBy,
       recorded_at: new Date().toISOString(),
       status: pending ? "pending" : "",

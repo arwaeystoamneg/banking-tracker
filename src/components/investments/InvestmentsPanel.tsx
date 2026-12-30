@@ -147,8 +147,13 @@ export function InvestmentsPanel({ selfId }: { selfId: string }) {
                     <div className="min-w-0">
                       <p className="truncate text-sm font-medium text-foreground">{fund.trip}</p>
                       <p className="num text-xs text-muted">
-                        {fund.share > 0 ? `owns ${(fund.share * 100).toFixed(1)}%, worth ${formatMoney(fund.worth)}` : "closed out"} · {formatMoney(fund.putIn)} in
+                        {fund.fixed ? (fund.fixed.active ? `${fund.fixed.pct}% of the action, worth ${formatMoney(fund.worth)}` : `out, ${formatMoney(fund.worth)} to come back`) : fund.share > 0 ? `owns ${(fund.share * 100).toFixed(1)}%, worth ${formatMoney(fund.worth)}` : "closed out"} · {formatMoney(fund.putIn)} in
                       </p>
+                      {fund.fixed?.active && fund.fixed.limit > 0 ? (
+                        <p className="num text-xs text-muted">
+                          Stops after losing {formatMoney(fund.fixed.limit)}: {formatMoney(Math.max(0, fund.fixed.lost))} so far
+                        </p>
+                      ) : null}
                     </div>
                     <p className={`num shrink-0 text-right text-sm font-semibold ${tone(fund.gain)}`}>
                       {signed(fund.gain)}

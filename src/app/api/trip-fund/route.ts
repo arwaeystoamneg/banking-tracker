@@ -41,6 +41,16 @@ async function sharedCost(entry: NewEntry, id: string | undefined, team: TeamMem
   return resolved;
 }
 
+/** Refuses a fixed deal that would leave the other owners with none of the action. */
+async function checkAction(entry: NewEntry, team: TeamMember[]): Promise<void> {
+  const [repos, fees, people] = await Promise.all([getRepositories(), listBackerFees(), listPeople(team)]);
+  const entries = await listFund(repos, team, entry.trip);
+  const probe: FundEntry = { ...entry, ...fundPerson(entry, team), entry_id: "__new__", recorded_by: "", recorded_at: new Date().toISOString(), status: "", _row_version: 1 };
+  const { summary } = fundLedger([...entries, probe], fundSessions(await repos.sessions.list(), entry.trip), paysNoCosts(feesOf(fees, people)));
+  const taken = summary.members.reduce((sum, m) => sum + (m.fixed?.active ? m.fixed.pct : 0), 0);
+  if (taken >= 100) throw new InputError(`Fixed deals would add up to ${taken}% of the action. Leave some for the other owners.`);
+}
+
 /** GET ?trip=<name>: that trip's fund ledger, with what's set aside. Everyone on the team can see it; demo and pending see nothing. */
 export async function GET(request: NextRequest) {
   try {
@@ -73,6 +83,7 @@ export async function POST(request: NextRequest) {
     }
     const saved = [];
     for (const [index, sent] of parsed.entries()) {
+      if (editor && sent.kind === "action") await checkAction(sent, team);
       const entry = editor && sent.kind === "shared" ? await sharedCost(sent, ids[index], team) : sent;
       saved.push(
         editor

@@ -39,12 +39,14 @@ export const tripStartSchema = z.object({
  *   their share and `paid_by` is credited, so nobody pays anyone directly. No cash moves and the value stays the same.
  * - pay: a session's pay or a reimbursement taken out of the fund. `charges` says exactly what comes out of each owner's
  *   stake (their share of it, or their hourly fee). Status "owed" while it's set aside. Never typed in. See src/lib/stackPay.ts.
+ * - action: a deal for `person`: `action_pct` of every session's result from this date, however big the stack is, stopping for
+ *   good once they've lost `amount` (0 = no limit). Their money is a dollar stake of its own instead of units. 0% ends it.
  * - pledge: what Ray asked someone to put in. Not money; shows who still owes their part.
  */
-export const FUND_KINDS = ["contribution", "payout", "refund", "income", "pledge", "shared", "pay"] as const;
+export const FUND_KINDS = ["contribution", "payout", "refund", "income", "pledge", "shared", "pay", "action"] as const;
 export type FundKind = (typeof FUND_KINDS)[number];
 /** The kinds people record by hand. */
-export const ENTERED_KINDS = ["contribution", "payout", "refund", "income", "pledge", "shared"] as const satisfies readonly FundKind[];
+export const ENTERED_KINDS = ["contribution", "payout", "refund", "income", "pledge", "shared", "action"] as const satisfies readonly FundKind[];
 
 export const FUND_KIND_LABELS: Record<FundKind, string> = {
   contribution: "Put in",
@@ -54,6 +56,7 @@ export const FUND_KIND_LABELS: Record<FundKind, string> = {
   pledge: "Asked for",
   shared: "Shared cost",
   pay: "Paid from the stack",
+  action: "Fixed action",
 };
 
 export const FUND_CATEGORIES = ["Hotel", "Travel", "Food", "Bankroll", "Other"] as const;
@@ -83,6 +86,8 @@ export const fundEntrySchema = z.object({
   /** Pay only: the session it's for (a reimbursement uses `reimbursement_id`), and each owner's part as "ray:117.88|kevin:64.22" (fund member keys). */
   session_id: z.string().trim().optional(),
   charges: z.string().trim().optional(),
+  /** Action only: percent of each session's result. */
+  action_pct: z.number().min(0).max(100).nullable().optional(),
   _row_version: z.number().int().positive(),
 });
 export type FundEntry = z.infer<typeof fundEntrySchema>;
@@ -94,12 +99,15 @@ export const fundEntryCreateSchema = z
     kind: z.enum(ENTERED_KINDS),
     person: z.string().trim().max(80).default(""),
     person_id: z.string().trim().max(80).default(""),
-    amount: z.number().positive().max(10_000_000),
+    amount: z.number().nonnegative().max(10_000_000),
     category: z.string().trim().max(40).default(""),
     note: z.string().trim().max(300).default(""),
     paid_by: z.string().trim().max(600).default(""),
     reimbursement_id: z.string().trim().max(80).default(""),
+    action_pct: z.number().min(0).lt(100).nullable().optional(),
   })
+  .refine((entry) => entry.kind === "action" || entry.amount > 0, { message: "Enter an amount", path: ["amount"] })
+  .refine((entry) => entry.kind !== "action" || typeof entry.action_pct === "number", { message: "Enter their percent of the action", path: ["action_pct"] })
   .refine((entry) => entry.kind === "payout" || entry.kind === "income" || entry.kind === "shared" || entry.person.length > 0, {
     message: "Pick who this is for",
     path: ["person"],
@@ -125,8 +133,10 @@ export interface FundMember {
   covered: Decimal;
   /** Units owned. Each contribution buys units at the fund's value per unit at that moment. */
   units: Decimal;
-  /** Share of the fund they own now (units over all units). */
+  /** Their part of the next session's result: their units over all units, of what fixed deals leave. */
   share: Decimal;
+  /** A fixed-action deal, or null for an ordinary owner. */
+  fixed: FixedAction | null;
   /** Still to put in of what they were asked. */
   stillOwes: Decimal;
   /** What their units are worth now: what they'd get back if the fund closed today (negative = they'd owe). */
@@ -135,6 +145,17 @@ export interface FundMember {
   gain: Decimal;
   /** What they owe toward a time the fund went below zero and was restarted. */
   shortfall: Decimal;
+}
+
+export interface FixedAction {
+  pct: number;
+  /** They're pulled once they've lost this much; 0 = no limit. */
+  limit: Decimal;
+  /** Lost since the deal (or its last restart) began, costs included. Negative when they're up. */
+  lost: Decimal;
+  active: boolean;
+  /** The day the limit was reached; "" if it wasn't. */
+  pulledOn: string;
 }
 
 export interface FundSummary {
@@ -247,7 +268,7 @@ function ledgerEvents(entries: FundEntry[], sessions: FundSession[]): LedgerEven
       const session = entry.session_id ? sessions.find((candidate) => candidate.session_id === entry.session_id) : undefined;
       return position(date, date < fundedOn ? 1 : 2, 1, `${session?.date === date ? session.time_in : "23:59"}~`);
     }
-    if (entry.kind === "contribution" || (entry.kind === "shared" && date > fundedOn)) {
+    if (entry.kind === "contribution" || entry.kind === "action" || (entry.kind === "shared" && date > fundedOn)) {
       const refunded = firstRefund.get(date);
       return position(date, date > fundedOn && refunded !== undefined && refunded < at ? 4 : 0, 0, at);
     }
@@ -274,9 +295,12 @@ export type PaysNoCosts = (member: { key: string; name: string }, date: string) 
  */
 export function fundLedger(entries: FundEntry[], sessions: FundSession[] = [], paysNoCosts: PaysNoCosts = () => false) {
   const zero = d(0);
-  const members = new Map<string, { name: string; pledged: Decimal; contributed: Decimal; refunded: Decimal; covered: Decimal; units: Decimal; shortfall: Decimal }>();
+  /** `start`: what their stake was when the deal began, moved by money in and out since; the drop from it is their loss. */
+  type Deal = { pct: number; limit: Decimal; start: Decimal; active: boolean; pulledOn: string };
+  const members = new Map<string, { name: string; pledged: Decimal; contributed: Decimal; refunded: Decimal; covered: Decimal; units: Decimal; shortfall: Decimal; stake: Decimal; fixed: Deal | null }>();
   const categories = new Map<string, Decimal>();
   const totals = { contributed: zero, income: zero, paidOut: zero, setAside: zero, refunded: zero, pledged: zero, results: zero };
+  /** What the owners' units are worth together. Fixed-action stakes are on top of this. */
   let value = zero;
   let units = zero;
   const snapshots = new Map<string, FundShare[]>();
@@ -304,17 +328,36 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = [], p
       if (entry.person_id && entry.person) existing.name = entry.person;
       return existing;
     }
-    const created = { name: entry.person || "Unknown", pledged: zero, contributed: zero, refunded: zero, covered: zero, units: zero, shortfall: zero };
+    const created = { name: entry.person || "Unknown", pledged: zero, contributed: zero, refunded: zero, covered: zero, units: zero, shortfall: zero, stake: zero, fixed: null };
     members.set(key, created);
     return created;
   };
   const unitValue = () => (units.greaterThan(0) ? value.dividedBy(units) : d(1));
+  /** How the unit owners split what's theirs. */
   const shares = (): FundShare[] =>
     units.greaterThan(0)
       ? [...members.entries()]
           .filter(([, m]) => m.units.greaterThan(0))
           .map(([key, m]) => ({ key, name: m.name, pct: m.units.dividedBy(units).times(100).toNumber() }))
       : [];
+
+  const fixedDeals = () => [...members.entries()].flatMap(([key, m]) => (m.fixed?.active && m.stake.greaterThan(0) ? [{ key, m, pct: m.fixed.pct }] : []));
+  /** Who has what of a session starting now: fixed deals off the top, the owners by units in the rest. */
+  const actionShares = (): FundShare[] => {
+    const owners = shares();
+    if (owners.length === 0) return owners;
+    const deals = fixedDeals();
+    const rest = 100 - deals.reduce((sum, deal) => sum + deal.pct, 0);
+    return [...deals.map(({ key, m, pct }) => ({ key, name: m.name, pct })), ...owners.map((owner) => (deals.length ? { ...owner, pct: (owner.pct * rest) / 100 } : owner))];
+  };
+  /** Stops a fixed deal once its losses reach the limit, or its money is gone. Only a new deal starts it again. */
+  const checkLimits = (date: string) => {
+    for (const m of members.values()) {
+      if (!m.fixed?.active || m.fixed.start.isZero()) continue;
+      const lost = m.fixed.start.minus(m.stake);
+      if ((m.fixed.limit.greaterThan(0) && lost.greaterThanOrEqualTo(m.fixed.limit)) || !m.stake.greaterThan(0)) Object.assign(m.fixed, { active: false, pulledOn: date });
+    }
+  };
 
   /** The owners who pay a cost dated `date`, when only some do; null when everyone pays (or nobody would). */
   const costPayers = (date: string) => {
@@ -336,9 +379,16 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = [], p
 
   for (const event of ledgerEvents(confirmed, sessions)) {
     if ("session" in event) {
-      snapshots.set(event.session.session_id, shares());
+      snapshots.set(event.session.session_id, actionShares());
       if (event.session.result !== null) {
-        value = value.plus(event.session.result);
+        let rest = d(event.session.result);
+        for (const { m, pct } of units.greaterThan(0) ? fixedDeals() : []) {
+          const part = d(event.session.result).times(pct).dividedBy(100);
+          m.stake = m.stake.plus(part);
+          rest = rest.minus(part);
+        }
+        value = value.plus(rest);
+        checkLimits(event.session.date);
         totals.results = totals.results.plus(event.session.result);
       }
       continue;
@@ -346,7 +396,33 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = [], p
     const entry = event.entry;
     const amount = d(entry.amount);
     switch (entry.kind) {
+      case "action": {
+        const m = member(entry);
+        const pct = entry.action_pct ?? 0;
+        if (m.units.greaterThan(0)) {
+          // An ordinary owner taking a fixed deal keeps what their units are worth.
+          m.stake = m.stake.plus(m.units.times(unitValue()));
+          value = value.minus(m.units.times(unitValue()));
+          units = units.minus(m.units);
+          m.units = zero;
+        }
+        // Changing a running deal keeps counting its losses; starting again after being pulled counts from now.
+        const start = m.fixed?.active ? m.fixed.start : m.stake;
+        m.fixed = { pct, limit: amount, start, active: pct > 0, pulledOn: "" };
+        checkLimits(entry.date);
+        break;
+      }
       case "contribution": {
+        const holder = member(entry);
+        // Once a stopped deal's money has all gone back, new money is an ordinary share again.
+        if (holder.fixed && !holder.fixed.active && holder.stake.abs().lessThan(0.005)) Object.assign(holder, { fixed: null, stake: zero });
+        if (holder.fixed) {
+          holder.stake = holder.stake.plus(amount);
+          holder.fixed.start = holder.fixed.start.plus(amount);
+          holder.contributed = holder.contributed.plus(amount);
+          totals.contributed = totals.contributed.plus(amount);
+          break;
+        }
         if (units.greaterThan(0) && !value.greaterThan(0)) {
           // The fund is worth nothing (or less): its owners are wiped out and owe any shortfall by share,
           // and the new money starts it over at $1 a unit.
@@ -369,6 +445,14 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = [], p
       }
       case "refund": {
         const m = member(entry);
+        if (m.fixed) {
+          m.stake = m.stake.minus(amount);
+          m.fixed.start = m.fixed.start.minus(amount);
+          m.refunded = m.refunded.plus(amount);
+          totals.refunded = totals.refunded.plus(amount);
+          if (m.stake.lessThan(0.005)) m.fixed.active = false;
+          break;
+        }
         const price = unitValue();
         if (price.greaterThan(0) && units.greaterThan(0)) {
           const sold = Decimal.min(amount.dividedBy(price), m.units);
@@ -424,6 +508,13 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = [], p
         for (const [name, paid] of splitAmount(amount, paidBy)) {
           const id = name.toLowerCase();
           const m = accountIds.has(id) ? memberAt(id, { person: name, person_id: "" }) : member({ person: name, person_id: "" });
+          if (m.fixed) {
+            m.stake = m.stake.plus(paid);
+            m.fixed.start = m.fixed.start.plus(paid);
+            m.covered = m.covered.plus(paid.times(fresh).dividedBy(amount));
+            value = value.minus(paid);
+            continue;
+          }
           const credit = paid.dividedBy(lowered);
           m.units = m.units.plus(credit);
           m.covered = m.covered.plus(paid.times(fresh).dividedBy(amount));
@@ -443,22 +534,28 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = [], p
         }
         const fits =
           price.greaterThan(0) &&
-          value.greaterThan(amount) &&
           [...charges.values()].reduce((sum, charge) => sum.plus(charge), zero).equals(amount) &&
-          [...charges].every(([key, charge]) => members.has(key) && members.get(key)!.units.times(price).plus(0.005).greaterThanOrEqualTo(charge));
-        if (fits) {
+          [...charges].every(([key, charge]) => members.has(key) && (members.get(key)!.fixed || members.get(key)!.units.times(price).plus(0.005).greaterThanOrEqualTo(charge)));
+        const fromUnits = fits ? [...charges].reduce((sum, [key, charge]) => (members.get(key)!.fixed ? sum : sum.plus(charge)), zero) : amount;
+        if (fits && value.greaterThan(fromUnits)) {
           for (const [key, charge] of charges) {
             const m = members.get(key)!;
+            if (m.fixed) {
+              m.stake = m.stake.minus(charge);
+              continue;
+            }
             const left = Decimal.max(m.units.minus(charge.dividedBy(price)), zero);
             units = units.minus(m.units).plus(left);
             m.units = left;
           }
           paidByStake.set(entry.entry_id, charges);
+          value = value.minus(fromUnits);
+          checkLimits(entry.date);
         } else {
           lumped.add(entry.entry_id);
           paidByStake.set(entry.entry_id, new Map(shares().map((share) => [share.key, amount.times(share.pct).dividedBy(100)])));
+          value = value.minus(amount);
         }
-        value = value.minus(amount);
         if (entry.status === "owed") totals.setAside = totals.setAside.plus(amount);
         else totals.paidOut = totals.paidOut.plus(amount);
         const category = entry.category || "Pay";
@@ -466,8 +563,17 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = [], p
         break;
       }
       case "payout": {
+        let rest = amount;
+        // Someone on a fixed deal who isn't on a fee pays that percent of costs too.
+        for (const { key, m, pct } of entry.category === "Bankroll" ? [] : fixedDeals()) {
+          if (paysNoCosts({ key, name: m.name }, entry.date)) continue;
+          const part = amount.times(pct).dividedBy(100);
+          m.stake = m.stake.minus(part);
+          rest = rest.minus(part);
+        }
         const payers = entry.category === "Bankroll" ? null : costPayers(entry.date);
-        if (!payers || !chargePayers(payers, amount)) value = value.minus(amount);
+        if (!payers || !chargePayers(payers, rest)) value = value.minus(rest);
+        checkLimits(entry.date);
         totals.paidOut = totals.paidOut.plus(amount);
         const category = entry.category || "Other";
         categories.set(category, (categories.get(category) ?? zero).plus(amount));
@@ -477,9 +583,10 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = [], p
   }
 
   const price = unitValue();
+  const next = new Map(actionShares().map((share) => [share.key, share.pct]));
   const list: FundMember[] = [...members.entries()].map(([key, m]) => {
     const owes = m.pledged.minus(m.contributed);
-    const worth = m.units.times(price);
+    const worth = m.fixed ? m.stake : m.units.times(price);
     return {
       key,
       name: m.name,
@@ -488,7 +595,8 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = [], p
       refunded: m.refunded,
       covered: m.covered,
       units: m.units,
-      share: units.greaterThan(0) ? m.units.dividedBy(units) : zero,
+      share: d(next.get(key) ?? 0).dividedBy(100),
+      fixed: m.fixed && { pct: m.fixed.pct, limit: m.fixed.limit, lost: m.fixed.start.minus(m.stake), active: m.fixed.active, pulledOn: m.fixed.pulledOn },
       stillOwes: owes.greaterThan(0) ? owes : zero,
       dueBack: worth,
       gain: worth.plus(m.refunded).minus(m.contributed).minus(m.covered).minus(m.shortfall),
@@ -500,7 +608,7 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = [], p
   const summary: FundSummary = {
     totalIn: totals.contributed.plus(totals.income),
     totalOut: totals.paidOut.plus(totals.refunded),
-    balance: value,
+    balance: [...members.values()].reduce((sum, m) => sum.plus(m.stake), value),
     contributed: totals.contributed,
     income: totals.income,
     paidOut: totals.paidOut,
@@ -561,7 +669,8 @@ export function settleUpRefunds(summary: FundSummary): { key: string; name: stri
   if (due.length === 0) return [];
   const total = due.reduce((sum, m) => sum.plus(m.amount), d(0));
   const diff = summary.balance.toDecimalPlaces(2, 1).minus(total);
-  if (!diff.isZero()) {
+  // Only a rounding cent: a real difference means some owners are below zero, and nobody else's money covers that.
+  if (!diff.isZero() && diff.abs().lessThan(1)) {
     const biggest = due.reduce((a, b) => (b.amount.greaterThan(a.amount) ? b : a));
     biggest.amount = biggest.amount.plus(diff);
   }
@@ -594,6 +703,7 @@ export function fundRequestText(trip: string, summary: FundSummary): string {
     lines.push("Owners:");
     for (const m of owners) lines.push(`• ${m.name}: ${m.share.times(100).toFixed(1)}%, worth ${money(m.dueBack)}`);
   }
+  for (const m of summary.members) if (m.fixed?.pulledOn && m.dueBack.greaterThan(0.005)) lines.push(`${m.name} is out (hit the loss limit): ${money(m.dueBack)} to send back.`);
   const owing = summary.members.filter((m) => m.stillOwes.greaterThan(0));
   if (owing.length) {
     lines.push("Still to send:");

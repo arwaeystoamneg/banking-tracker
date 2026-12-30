@@ -240,8 +240,8 @@ One trip per player at a time; nothing on the logging form changes.
 Started trips + trip fund (2026-12-16, ownership 2026-12-22): Ray/admin start a trip by name on Stats → Trips (`Trips` tab:
 trip_key · name · started_on · started_by · started_at · _row_version · fund_backs), so it has a page before any session;
 started trips show in the trip pickers. Each trip page has a fund (`TripFund` tab: entry_id · trip · date · kind
-contribution|payout|refund|income|pledge|shared|pay · person · person_id · amount · category · note · recorded_by · recorded_at ·
-_row_version · status · paid_by · reimbursement_id · session_id · charges). The fund is a unit ledger (`fundLedger` in `src/lib/tripFund.ts`): its value = money in − out + the
+contribution|payout|refund|income|pledge|shared|pay|action · person · person_id · amount · category · note · recorded_by · recorded_at ·
+_row_version · status · paid_by · reimbursement_id · session_id · charges · action_pct). The fund is a unit ledger (`fundLedger` in `src/lib/tripFund.ts`): its value = money in − out + the
 trip's finished session results (gross); a contribution buys units at the value per unit that moment (contributions and costs come
 before that date's sessions, refunds after them; anything dated before the first contribution counts right after it;
 a fund emptied to under half a cent has no owners), so ownership % = units share and later joiners don't take earlier wins or losses. A
@@ -261,6 +261,12 @@ and it can't be deleted. A stake too small for its part: everyone pays by share 
 fund, nobody backs it, there's no pay rate, or the fund is closed out; those stay on backers' slips. Read funds with `listFund` (stored +
 set aside), not `listFundEntries`, wherever shares matter. Investments adds these charges back to the result and lists them as costs, so
 they count once. A reimbursement paid from the stack can't be a `shared` cost.
+Fixed action (2026-12-30, kind `action`, `FixedAction.tsx`): someone puts in money but has a set percent of every session (`action_pct`)
+instead of units; `amount` is the loss limit. Their money is a dollar stake (`stake`) beside the owners' unit pool (`value`), and
+`summary.balance` is both. Snapshots (so backers) are fixed percents first, then units over the rest. Once their losses, costs included,
+reach the limit (or the money is gone) the deal stops from the next session and only a new `action` row restarts it; what's left shows as
+owed back until a refund is recorded. Fees work as for any backer (percent × rate). Per trip. An owner given a deal keeps their units' worth as
+the stake. They take no part in `shared` costs. One session can take them past the limit: it's checked after each session and its pay.
 Anyone on the team can send in their own contribution (status pending) until Ray/admin confirms it; only Ray/admin record
 anything else. `fund_backs` on: each unpaid session of the trip gets backers = owners' shares when it started (backer names
 reuse the sheet's spelling, e.g. "Ray"), so pay slips go to the owners; reapplied after every fund change by Ray/admin, on

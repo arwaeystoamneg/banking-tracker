@@ -6,6 +6,7 @@ import { useGhosts } from "@/hooks/useGhosts";
 import { useBackerFees } from "@/hooks/useBackerFees";
 import { SharedCostForm, usePaidCosts } from "@/components/trips/SharedCostForm";
 import { SetAside } from "@/components/trips/SetAside";
+import { FixedActionForm, FixedActionStatus } from "@/components/trips/FixedAction";
 import { Chip } from "@/components/ui/Chip";
 import { Input } from "@/components/ui/Input";
 import { PersonPicker, type PickedPerson } from "@/components/ui/PersonPicker";
@@ -29,9 +30,10 @@ import {
 } from "@/lib/tripFund";
 
 type RecordKind = (typeof ENTERED_KINDS)[number];
-const RECORD_KINDS: RecordKind[] = ["contribution", "payout", "shared", "pledge", "refund", "income"];
+const RECORD_KINDS: RecordKind[] = ["contribution", "action", "payout", "shared", "pledge", "refund", "income"];
 const KIND_HINTS: Record<RecordKind, string> = {
   contribution: "Someone sent money into the fund.",
+  action: "Someone puts in money but always has the same percent of each session, whatever the stack is worth. They're out once they've lost a set amount.",
   payout: "The fund paid for something. Pick who got it if it went to a person. Wages, fees and reimbursements come off by themselves.",
   shared: "Some of you already paid for this (like housing). Everyone in the fund gets charged their share, and whoever paid gets credited.",
   pledge: "How much you're asking this person to put in. It isn't money yet; they show as owing until they send it.",
@@ -235,6 +237,7 @@ export function TripFund({ trip }: { trip: string }) {
                     {m.covered.greaterThan(0) ? <span className="num"> · {formatMoney(m.covered)} of shared costs paid</span> : null}
                     {m.pledged.greaterThan(0) ? <span className="num"> · asked {formatMoney(m.pledged)}</span> : null}
                   </p>
+                  {m.fixed ? <FixedActionStatus fixed={m.fixed} left={m.dueBack} /> : null}
                 </div>
                 <div className="shrink-0 text-right">
                   <p className={`num text-sm font-semibold ${m.dueBack.isNegative() ? "text-red-400" : "text-foreground"}`}>{formatMoney(m.dueBack)}</p>
@@ -249,7 +252,7 @@ export function TripFund({ trip }: { trip: string }) {
             ))}
           </div>
           <p className="text-xs text-muted">
-            Share = what each person owns. Money put in later buys in at the fund&apos;s value that day, so wins and losses before then stay
+            Share = their part of the next session. {owners.some((m) => m.fixed?.active) ? "Fixed percents come off first; the rest is split by what everyone else owns. " : ""}Money put in later buys in at the fund&apos;s value that day, so wins and losses before then stay
             with whoever owned it.
           </p>
         </div>
@@ -412,19 +415,21 @@ function History({ entries, uncounted, lumped, canEdit, onRemove }: { entries: F
       <div className="divide-y divide-border">
         {shown.map((entry) => {
           const out = entry.kind === "payout" || entry.kind === "refund" || entry.kind === "pay";
-          const tone = entry.kind === "pledge" || entry.kind === "shared" ? "text-muted-strong" : out ? "text-red-400" : "text-emerald-400";
-          const sign = entry.kind === "pledge" || entry.kind === "shared" ? "" : out ? "−" : "+";
+          const plain = entry.kind === "pledge" || entry.kind === "shared" || entry.kind === "action";
+          const tone = plain ? "text-muted-strong" : out ? "text-red-400" : "text-emerald-400";
+          const sign = plain ? "" : out ? "−" : "+";
           return (
             <div key={entry.entry_id} className="flex items-center justify-between gap-3 py-2">
               <div className="min-w-0">
                 <p className="truncate text-sm text-foreground">
                   {FUND_KIND_LABELS[entry.kind]}
-                  {entry.person ? (out ? ` to ${entry.person}` : entry.kind === "pledge" ? ` of ${entry.person}` : ` by ${entry.person}`) : ""}
+                  {entry.person ? (out ? ` to ${entry.person}` : entry.kind === "pledge" ? ` of ${entry.person}` : entry.kind === "action" ? ` for ${entry.person}` : ` by ${entry.person}`) : ""}
                   {entry.category ? ` · ${entry.category}` : ""}
                 </p>
                 <p className="truncate text-xs text-muted">
                   <span className="num">{formatDateForDisplay(entry.date)}</span>
                   {entry.kind === "shared" ? ` · paid by ${describeBacking(entry.paid_by)}` : ""}
+                  {entry.kind === "action" && entry.action_pct ? (entry.amount ? ` · out after losing ${formatMoney(entry.amount)}` : " · no loss limit") : ""}
                   {entry.note ? ` · ${entry.note}` : ""}
                 </p>
                 {lumped.has(entry.entry_id) ? (
@@ -437,7 +442,7 @@ function History({ entries, uncounted, lumped, canEdit, onRemove }: { entries: F
               <div className="flex shrink-0 items-center gap-2">
                 <p className={`num text-sm font-semibold ${tone}`}>
                   {sign}
-                  {formatMoney(entry.amount)}
+                  {entry.kind === "action" ? (entry.action_pct ? `${entry.action_pct}%` : "ended") : formatMoney(entry.amount)}
                 </p>
                 {canEdit ? (
                   <button
@@ -535,6 +540,14 @@ function RecordForm({
       <p className="text-xs text-muted">{KIND_HINTS[kind]}</p>
     </>
   );
+  if (kind === "action") {
+    return (
+      <div className="space-y-3 rounded-xl border border-border bg-surface-inset p-3">
+        {choice}
+        <FixedActionForm trip={trip} people={team} onAdd={onAdd} onClose={onClose} />
+      </div>
+    );
+  }
   if (kind === "shared") {
     return (
       <div className="space-y-3 rounded-xl border border-border bg-surface-inset p-3">

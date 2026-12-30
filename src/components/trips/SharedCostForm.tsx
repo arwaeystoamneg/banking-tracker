@@ -37,7 +37,7 @@ export function usePaidCosts(trip: string, entries: FundEntry[]) {
   return useMemo(() => {
     const { summary, charged } = fundLedger(entries, fundSessions(sessions, trip), costFree);
     const today = todayDateString();
-    const owners = summary.members.filter((m) => m.share.greaterThan(0) && !costFree(m, today));
+    const owners = summary.members.filter((m) => m.share.greaterThan(0) && !m.fixed && !costFree(m, today));
     return reimbursements
       // One paid from the stack already came off everyone's stakes.
       .filter((item) => item.status === "paid" && item.backing && !entries.some((entry) => entry.kind === "pay" && entry.reimbursement_id === item.reimbursement_id) && tripKey(reimbursementTrip(item, sessions)) === tripKey(trip))
