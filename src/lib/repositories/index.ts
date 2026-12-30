@@ -1,4 +1,5 @@
 import "server-only";
+import { createBackerRepositories } from "@/lib/repositories/backer";
 import type { Repositories } from "@/lib/repositories/types";
 import { createMockRepositories } from "@/lib/repositories/mock";
 import { hasSheetsCredentials } from "@/lib/repositories/sheets/client";
@@ -46,7 +47,7 @@ export async function getRepositories(): Promise<Repositories> {
 
 export async function getRepositoriesForUser(user: AuthUser): Promise<Repositories> {
   if (user.role === "demo") return getDemoRepositories();
-  // requireCurrentUser already refuses them; this keeps a route that forgets to check from handing over everything.
-  if (user.role === "backer") throw new Error("Backers have no access to the team's data");
+  // Read-only and trimmed, whichever route asks: a route that forgets to check can't hand over more than this.
+  if (user.role === "backer") return createBackerRepositories(await getRepositories());
   return createAuthorizedRepositories(await getRepositories(), user, await listTeamMembers());
 }

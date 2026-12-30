@@ -91,16 +91,27 @@ const INVEST_ITEM: { href: string; label: string; icon: ReactNode } = {
   icon: <Icon path={<><path d="M3 17l6-6 4 4 8-8" /><path d="M15 7h6v6" /></>} />,
 };
 
+type NavItem = { href: string; label: string; icon: ReactNode; also?: string[] };
+
+/** A backer's tabs: their own stakes first, then what they may look at. */
+export const BACKER_ITEMS: NavItem[] = [
+  INVEST_ITEM,
+  ...["/sessions", "/casinos", "/ev"].flatMap((href) => BANKING_ITEMS.filter((item) => item.href === href)),
+];
+
 export function BottomNav() {
-  const pathname = usePathname();
   const user = useCurrentUser();
-  const items: { href: string; label: string; icon: ReactNode; also?: string[] }[] = [
+  const items: NavItem[] = [
     ...BANKING_ITEMS,
     ...(canSubmitLossReport(user) || canSeeAllLossReports(user) ? [LOSSES_ITEM] : []),
     ...(canRequestReimbursement(user) ? [PAY_ITEM] : []),
     ...(isAdmin(user) ? [INVEST_ITEM] : []),
   ];
+  return <NavBar items={items} />;
+}
 
+export function NavBar({ items }: { items: NavItem[] }) {
+  const pathname = usePathname();
   return (
     <nav className="sticky bottom-0 z-30 flex border-t border-border bg-surface/95 backdrop-blur pb-[env(safe-area-inset-bottom)]">
       {items.map((item) => {

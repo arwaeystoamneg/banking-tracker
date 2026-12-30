@@ -1,5 +1,7 @@
 import { redirect } from "next/navigation";
+import { getCurrentUser } from "@/lib/auth/session";
 
 export default async function RootPage() {
-  redirect("/casinos");
+  const user = await getCurrentUser();
+  redirect(user?.role === "backer" ? "/investments" : "/casinos");
 }

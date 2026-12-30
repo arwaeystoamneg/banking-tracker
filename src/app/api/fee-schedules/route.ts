@@ -5,4 +5,5 @@ import type { FeeScheduleCreate, FeeSchedulePatch } from "@/lib/repositories/inf
 export const { GET, POST } = makeListRoutes<FeeSchedule, FeeScheduleCreate, FeeSchedulePatch>(
   "feeSchedules",
   feeScheduleCreateSchema,
+  { allowBackers: true },
 );

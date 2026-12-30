@@ -7,7 +7,7 @@ import { requireCurrentUser } from "@/lib/auth/session";
 
 export async function GET(request: NextRequest) {
   try {
-    const repos = await getRepositoriesForUser(await requireCurrentUser());
+    const repos = await getRepositoriesForUser(await requireCurrentUser({ allowBackers: true }));
     const [games, sidebets, paytables] = await Promise.all([
       repos.games.list(),
       repos.sidebets.list(),

@@ -21,12 +21,28 @@ describe("backers", () => {
     }
   });
 
-  it("never get the team's repositories", async () => {
-    const { getRepositoriesForUser } = await import("@/lib/repositories");
-    await expect(getRepositoriesForUser(kevin)).rejects.toThrow(/no access/);
+  it("get trimmed, finished sessions and the game lists, and nothing else", async () => {
+    const { getRepositories, getRepositoriesForUser } = await import("@/lib/repositories");
+    const all = await getRepositories();
+    const secret = { payroll_paid_by: "Ray", backing: "Ray:50|Kevin:50", backer_paid: "Ray@x", pay_rate: 61, notes: "private note", partners: "P", split_terms: "S", ray_sponsored: true, overtime_status: "approved" as const };
+    const row = { date: "2026-12-01", casino: "M8trix", buy_in: 1000, buy_out: 1500, time_in: "12:00", time_out: "17:00", player: "Damon", player_id: "damon", logged_by: "Shiva", logged_at: "2026-12-01T20:00:00Z", low_stack: 700, trip: "T", ...secret };
+    const done = await all.sessions.create(row as never);
+    const open = await all.sessions.create({ ...row, buy_out: null, time_out: "" } as never);
+    const repos = await getRepositoriesForUser(kevin);
+    const list = await repos.sessions.list();
+    expect(list.some((s) => s.session_id === open.session_id)).toBe(false);
+    const seen = list.find((s) => s.session_id === done.session_id)!;
+    expect(seen).toMatchObject({ buy_in: 1000, buy_out: 1500, low_stack: 700, player: "Damon", trip: "T", logged_by: "Damon" });
+    expect(seen).toMatchObject({ payroll_paid_by: "", backing: "", backer_paid: "", pay_rate: null, notes: "", partners: "", split_terms: "", ray_sponsored: false, overtime_status: "", owner_id: "" });
+    for (const tab of ["games", "sidebets", "paytables", "feeSchedules", "roomColors"] as const) expect(Array.isArray(await repos[tab].list())).toBe(true);
+    for (const tab of ["rounds", "reimbursements", "payrollMembers", "loans", "autoTrips", "lossReports", "lossEvidence", "auditLog"] as const) expect(() => repos[tab].list(), tab).toThrow(/no access/);
+    expect(() => repos.sessions.get(done.session_id)).toThrow(/no access/);
+    expect(() => repos.sessions.update(done.session_id, {}, 1)).toThrow(/no access/);
+    expect(() => repos.sessions.create(row as never)).toThrow(/no access/);
+    expect(() => repos.games.remove("x", 1)).toThrow(/no access/);
   });
 
-  it("only the investments route lets them in", () => {
+  it("only these routes let them in", () => {
     const routes: string[] = [];
     const walk = (dir: string) => {
       for (const name of readdirSync(dir)) {
@@ -36,6 +52,6 @@ describe("backers", () => {
       }
     };
     walk("src/app");
-    expect(routes).toEqual([path.join("src/app/api/investments/route.ts")]);
+    expect(routes.sort()).toEqual(["fee-schedules", "games", "investments", "paytables", "room-colors", "sessions", "sidebets"].map((name) => path.join("src/app/api", name, "route.ts")));
   });
 });

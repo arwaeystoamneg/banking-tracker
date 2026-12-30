@@ -19,12 +19,19 @@ export function assertFitsInCells(value: unknown): void {
 
 type RouteParams = { params: Promise<{ id: string }> };
 
-/** Generic list route (GET all / POST create) shared by every tab's top-level /api/<tab> route. */
-export function makeListRoutes<T, TCreate, TPatch>(repoKey: keyof Repositories, createSchema: z.ZodType<TCreate>) {
+/**
+ * Generic list route (GET all / POST create) shared by every tab's top-level /api/<tab> route. `allowBackers` lets
+ * backers read the list, as trimmed by createBackerRepositories; they can never POST.
+ */
+export function makeListRoutes<T, TCreate, TPatch>(
+  repoKey: keyof Repositories,
+  createSchema: z.ZodType<TCreate>,
+  { allowBackers = false }: { allowBackers?: boolean } = {},
+) {
   return {
     GET: async () => {
       try {
-        const repos = await getRepositoriesForUser(await requireCurrentUser());
+        const repos = await getRepositoriesForUser(await requireCurrentUser({ allowBackers }));
         const repo = repos[repoKey] as unknown as CrudRepository<T, TCreate, TPatch>;
         return NextResponse.json(await repo.list());
       } catch (err) {

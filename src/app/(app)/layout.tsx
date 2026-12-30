@@ -11,8 +11,8 @@ export default async function AppGroupLayout({ children }: { children: ReactNode
   if (!user) redirect("/login");
   // Frozen: no shell, no team, no data — just the notice. The API refuses them too (requireCurrentUser).
   if (user.frozen) return <FrozenScreen user={user} />;
-  // A backer gets their own investments and nothing else, on every page.
-  if (user.role === "backer") return <BackerShell user={user} />;
+  // A backer gets their own investments, past sessions, rooms and the EV calculator, view only.
+  if (user.role === "backer") return <BackerShell user={user}>{children}</BackerShell>;
   // The demo never sees real account names.
   const team = user.role === "demo" ? [] : await listTeamMembers();
   return (

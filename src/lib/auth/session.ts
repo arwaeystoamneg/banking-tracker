@@ -63,8 +63,8 @@ async function withRankAndAdmin(user: AuthUser): Promise<AuthUser> {
 }
 
 /**
- * The signed-in person, for API routes. Backers are refused everywhere except routes that pass `allowBackers`, which
- * must only ever return that backer's own figures.
+ * The signed-in person, for API routes. Backers are refused everywhere except routes that pass `allowBackers`:
+ * their own figures (/api/investments) and the read-only lists in createBackerRepositories.
  */
 export async function requireCurrentUser({ allowBackers = false }: { allowBackers?: boolean } = {}): Promise<AuthUser> {
   const user = await getCurrentUser();
@@ -74,6 +74,6 @@ export async function requireCurrentUser({ allowBackers = false }: { allowBacker
   if (claimed && claimed !== encodeURIComponent(user.userId)) throw new AuthenticationError();
   // Frozen: signed in, but every data and admin API refuses them. Their rows are untouched.
   if (user.frozen) throw new FrozenError();
-  if (isBackerRole(user) && !allowBackers) throw new AuthorizationError("Backers can only see their own investments");
+  if (isBackerRole(user) && !allowBackers) throw new AuthorizationError("Backers can only look at their investments, past sessions and games");
   return user;
 }

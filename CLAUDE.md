@@ -138,8 +138,10 @@ Decisions already made — do not relitigate without asking:
 - **Backers (added 2026-12-28).** A third account role, `backer` (Harry and Kevin): people who put money in but aren't on the
   team. Set in Ranks (Ray) or "Approve as backer" on a sign-up. `isConfiguredAccountRole` means *teammate* (individual/employee) and
   is false for backers, so every permission refuses them; `isAccountRole` is only for sign-in and rank checks. `requireCurrentUser()`
-  gives backers 403 unless the route passes `allowBackers` (only `/api/investments`, which returns the person's own figures; admins may ask
-  for anyone's). The `(app)` layout renders `BackerShell` (their investments, nothing else) on every page. A backer can't be an admin.
+  gives backers 403 unless the route passes `allowBackers`: `/api/investments` (the person's own figures; admins may ask for anyone's) and, since
+  2026-12-30, GET on the lists in `createBackerRepositories` (`src/lib/repositories/backer.ts`): finished sessions with a fixed set of fields (no pay,
+  rates, notes or backers), games, side bets, paytables, fee schedules, room colors. The `(app)` layout renders `BackerShell`, view only: Invest, Sessions
+  (`BackerSessions`), Casinos/Games and EV; any other path shows their investments. A backer can't be an admin.
   Fees: `BackerFees` tab (`fee_id · person_id · person · from_date · fee_per_hour · set_by · set_at`, `src/lib/backerFees.ts`), dated
   rows so a change never rewrites earlier sessions; default $85/h; edited on /investments. The fee is by share (fee × hours × pct)
   and replaces the backer's share of wages AND all expenses. `sessionSlips` = the slips with fees applied: the player's pay comes out of

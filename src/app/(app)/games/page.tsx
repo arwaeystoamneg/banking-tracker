@@ -15,6 +15,7 @@ import { useCurrentUser } from "@/components/providers/AuthProvider";
 
 export default function GamesPage() {
   const user = useCurrentUser();
+  const canAdd = user.role !== "demo" && user.role !== "backer";
   const { games, isLoading } = useGames();
   const { sidebets } = useSidebets();
   const { paytables } = usePaytables();
@@ -51,7 +52,7 @@ export default function GamesPage() {
               : `${casinos.length} casino${casinos.length === 1 ? "" : "s"} · ${games.length} game${games.length === 1 ? "" : "s"}`}
           </p>
         </div>
-        {user.role !== "demo" ? (
+        {canAdd ? (
           <Link href="/games/new">
             <Button className="h-10 px-4 text-sm">+ Add</Button>
           </Link>
@@ -88,7 +89,7 @@ export default function GamesPage() {
           ))}
         </div>
       ) : results.length === 0 ? (
-        <EmptyState query={query} canAdd={user.role !== "demo"} />
+        <EmptyState query={query} canAdd={canAdd} />
       ) : (
         <div className="space-y-8">
           {query ? (

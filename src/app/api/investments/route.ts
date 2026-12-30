@@ -17,7 +17,7 @@ export const dynamic = "force-dynamic";
 
 /**
  * One person's stakes: everyone gets their own; only an admin may ask for someone else's (`?person=<id or name>`) or
- * gets the list of investors. The one data route backers can use, so nothing here may go beyond the person's own.
+ * gets the list of investors. Backers use this, so nothing here may go beyond the person's own.
  */
 export async function GET(request: NextRequest) {
   try {
