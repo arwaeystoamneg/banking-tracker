@@ -48,6 +48,8 @@ export const FUND_KINDS = ["contribution", "payout", "refund", "income", "pledge
 export type FundKind = (typeof FUND_KINDS)[number];
 /** The category that makes an `action` entry a ceiling on someone's share instead of a fixed percent. */
 export const CAP = "Cap";
+/** The category that makes an `action` entry (at 0%) take someone out of the fund, after that day's sessions. */
+export const OUT = "Out";
 /** The kinds people record by hand. */
 export const ENTERED_KINDS = ["contribution", "payout", "refund", "income", "pledge", "shared", "action"] as const satisfies readonly FundKind[];
 
@@ -273,6 +275,7 @@ function ledgerEvents(entries: FundEntry[], sessions: FundSession[]): LedgerEven
       const session = entry.session_id ? sessions.find((candidate) => candidate.session_id === entry.session_id) : undefined;
       return position(date, date < fundedOn ? 1 : 2, 1, `${session?.date === date ? session.time_in : "23:59"}~`);
     }
+    if (entry.kind === "action" && entry.category === OUT) return position(date, 4, 0, at);
     if (entry.kind === "contribution" || entry.kind === "action" || (entry.kind === "shared" && date > fundedOn)) {
       const refunded = firstRefund.get(date);
       return position(date, date > fundedOn && refunded !== undefined && refunded < at ? 4 : 0, 0, at);
@@ -446,7 +449,7 @@ export function fundLedger(entries: FundEntry[], sessions: FundSession[] = [], p
       case "contribution": {
         const holder = member(entry);
         // Once a stopped deal's money has all gone back, new money is an ordinary share again.
-        if (holder.fixed && !holder.fixed.active && holder.stake.abs().lessThan(0.005)) Object.assign(holder, { fixed: null, stake: zero });
+        if (holder.fixed && !holder.fixed.active && holder.stake.abs().lessThan(0.01)) Object.assign(holder, { fixed: null, stake: zero });
         if (holder.fixed) {
           holder.stake = holder.stake.plus(amount);
           holder.fixed.start = holder.fixed.start.plus(amount);
@@ -706,6 +709,20 @@ export function settleUpRefunds(summary: FundSummary): { key: string; name: stri
     biggest.amount = biggest.amount.plus(diff);
   }
   return due.filter((m) => m.amount.greaterThan(0));
+}
+
+/**
+ * The most that can be in play before a loss would take more than someone has: past it, the money lost is another
+ * person's beyond their percent (a capped backer's spare cash). Null when nobody has a share. Before pay and fees.
+ */
+export function maxInPlay(summary: FundSummary): Decimal | null {
+  const limits = summary.members.filter((m) => m.share.greaterThan(0)).map((m) => Decimal.max(m.dueBack, 0).dividedBy(m.share));
+  return limits.length ? Decimal.min(...limits) : null;
+}
+
+/** Whether someone can be taken out: an ordinary owner has to stay to take the rest of the action. */
+export function canRemoveOwner(summary: FundSummary, key: string): boolean {
+  return summary.members.some((m) => m.key !== key && m.units.greaterThan(0));
 }
 
 /** The trip's sessions as the fund sees them. Open sessions (no buy-out yet) don't move the value. */

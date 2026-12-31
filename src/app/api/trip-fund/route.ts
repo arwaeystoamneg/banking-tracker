@@ -9,7 +9,7 @@ import { getRepositories } from "@/lib/repositories";
 import { listPeople } from "@/lib/ghostStore";
 import { listBackerFees } from "@/lib/backerFeeStore";
 import { feesOf, paysNoCosts } from "@/lib/backerFees";
-import { fundEntryCreateSchema, fundLedger, fundSessions, payerSplit, type FundEntry } from "@/lib/tripFund";
+import { OUT, fundEntryCreateSchema, fundLedger, fundSessions, payerSplit, type FundEntry } from "@/lib/tripFund";
 import { addFundEntry, listFund } from "@/lib/tripRecords";
 import { canSeeFunds, refreshFundBackingAfterSave } from "@/lib/api/tripFundAccess";
 
@@ -47,6 +47,10 @@ async function checkAction(entry: NewEntry, team: TeamMember[]): Promise<void> {
   const entries = await listFund(repos, team, entry.trip);
   const probe: FundEntry = { ...entry, ...fundPerson(entry, team), entry_id: "__new__", recorded_by: "", recorded_at: new Date().toISOString(), status: "", _row_version: 1 };
   const { summary } = fundLedger([...entries, probe], fundSessions(await repos.sessions.list(), entry.trip), paysNoCosts(feesOf(fees, people)));
+  if (entry.category === OUT) {
+    if (entry.action_pct !== 0) throw new InputError("Removing someone leaves them 0%");
+    if (!summary.members.some((m) => m.units.greaterThan(0))) throw new InputError("Someone without a cap has to stay in the fund. Use Settle up to close it.");
+  }
   const taken = summary.members.reduce((sum, m) => sum + (m.fixed?.active && !m.fixed.cap ? m.fixed.pct : 0), 0);
   if (taken >= 100) throw new InputError(`Fixed deals would add up to ${taken}% of the action. Leave some for the other owners.`);
 }

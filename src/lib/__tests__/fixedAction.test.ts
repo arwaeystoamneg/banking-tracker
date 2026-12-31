@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { feesOf, paysNoCosts } from "@/lib/backerFees";
 import { investmentsOf } from "@/lib/investments";
 import { setAsideEntries } from "@/lib/stackPay";
-import { fundEntryCreateSchema, fundLedger, fundSessions, settleUpRefunds, sharesAsBacking, type FundEntry, type FundKind } from "@/lib/tripFund";
+import { fundEntryCreateSchema, fundLedger, fundSessions, canRemoveOwner, maxInPlay, settleUpRefunds, sharesAsBacking, type FundEntry, type FundKind } from "@/lib/tripFund";
 import { payrollMemberSchema, sessionSchema, type Session } from "@/lib/validation/schemas";
 
 let n = 0;
@@ -121,6 +121,46 @@ describe("fixed action", () => {
       const ledger = fundLedger([...start, cap("Kevin", 10, "2026-12-01", 1000)], [game("a", 2, -10000), game("b", 3, 500)]);
       expect(pcts(ledger, "b")).toEqual({ Ray: 50, Shiva: 50 });
       expect(worth(ledger).Kevin).toBe(3000);
+    });
+  });
+
+  describe("effective stack max and removing someone", () => {
+    const cap = (person: string) => row("action", person, 0, "2026-12-01", { action_pct: 10, category: "Cap" });
+    const out = (person: string, date: string) => row("action", person, 0, date, { action_pct: 0, category: "Out" });
+
+    it("is the loss that uses up the first stake, and nobody goes past it", () => {
+      const entries = [row("contribution", "Ray", 7500), row("contribution", "Shiva", 7500), cap("Harry"), row("contribution", "Harry", 15000)];
+      const most = maxInPlay(fundLedger(entries).summary)!;
+      expect(most.toNumber()).toBeCloseTo(15000 / 0.9, 6);
+      const lost = worth(fundLedger(entries, [game("a", 2, -most.toNumber())]));
+      expect([lost.Ray + 0, lost.Shiva + 0, lost.Harry]).toEqual([0, 0, 13333.33]);
+      expect(maxInPlay(fundLedger([row("contribution", "Ray", 100), row("contribution", "Shiva", 300)]).summary)!.toNumber()).toBe(400);
+      expect(maxInPlay(fundLedger([]).summary)).toBeNull();
+    });
+
+    it("takes a capped person out after that day's sessions, with what's not sent back still owed", () => {
+      const start = [row("contribution", "Ray", 8000), row("contribution", "Shiva", 8000), cap("Kevin"), row("contribution", "Kevin", 4000)];
+      const games = [game("a", 2, -1000), game("b", 3, -1000)];
+      const all = fundLedger([...start, row("refund", "Kevin", 3900, "2026-12-02"), out("Kevin", "2026-12-02")], games);
+      expect(pcts(all, "a").Kevin).toBe(10);
+      expect(pcts(all, "b")).toEqual({ Ray: 50, Shiva: 50 });
+      expect(worth(all)).toEqual({ Ray: 7050, Shiva: 7050, Kevin: 0 });
+      const later = fundLedger([...start, out("Kevin", "2026-12-02")], games);
+      expect(pcts(later, "a").Kevin).toBe(10);
+      expect(pcts(later, "b")).toEqual({ Ray: 50, Shiva: 50 });
+      expect(worth(later)).toEqual({ Ray: 7050, Shiva: 7050, Kevin: 3900 });
+    });
+
+    it("takes an ordinary owner out without moving anyone's money, and new money makes them an owner again", () => {
+      const start = [row("contribution", "Ray", 9000), row("contribution", "Kevin", 1000)];
+      const entries = [...start, row("refund", "Kevin", 966.66, "2026-12-02"), out("Kevin", "2026-12-02")];
+      const ledger = fundLedger(entries, [game("a", 2, -333.33), game("b", 3, 0)]);
+      expect(pcts(ledger, "b")).toEqual({ Ray: 100 });
+      expect(worth(ledger).Ray).toBe(8700);
+      expect(canRemoveOwner(ledger.summary, "ray")).toBe(false);
+      expect(canRemoveOwner(fundLedger(start).summary, "kevin")).toBe(true);
+      const back = fundLedger([...entries, row("contribution", "Kevin", 8700, "2026-12-04")], [game("a", 2, -333.33), game("c", 5, 0)]);
+      expect(pcts(back, "c").Kevin).toBeCloseTo(50, 2);
     });
   });
 

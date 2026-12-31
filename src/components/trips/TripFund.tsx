@@ -6,6 +6,7 @@ import { useGhosts } from "@/hooks/useGhosts";
 import { useBackerFees } from "@/hooks/useBackerFees";
 import { SharedCostForm, usePaidCosts } from "@/components/trips/SharedCostForm";
 import { SetAside } from "@/components/trips/SetAside";
+import { RemoveOwner } from "@/components/trips/RemoveOwner";
 import { FixedActionForm, FixedActionStatus } from "@/components/trips/FixedAction";
 import { Chip } from "@/components/ui/Chip";
 import { Input } from "@/components/ui/Input";
@@ -20,6 +21,9 @@ import { describeBacking } from "@/lib/backing";
 import { formatDateForDisplay, todayDateString } from "@/lib/dates";
 import {
   CAP,
+  OUT,
+  canRemoveOwner,
+  maxInPlay,
   FUND_CATEGORIES,
   FUND_KIND_LABELS,
   fundLedger,
@@ -75,6 +79,10 @@ export function TripFund({ trip }: { trip: string }) {
   const [backingNote, setBackingNote] = useState("");
 
   const refunds = settleUpRefunds(summary);
+  const most = maxInPlay(summary);
+  // Only worth saying when it's less than the whole fund: someone's cash is in the stack beyond their share.
+  const playLimit = most && most.plus(1).lessThan(summary.balance) ? most : null;
+  const overLimit = playLimit ? sessions.find((s) => s.buy_out === null && (s.trip ?? "").trim().toLowerCase() === trip.trim().toLowerCase() && playLimit.lessThan(s.buy_in)) : undefined;
   const owners = summary.members.filter((m) => m.share.greaterThan(0) || m.contributed.greaterThan(0) || m.pledged.greaterThan(0));
   const fundBacks = record?.fund_backs ?? false;
   const describe = (result: BackingResult | null | undefined) =>
@@ -158,6 +166,16 @@ export function TripFund({ trip }: { trip: string }) {
         ) : null}
       </div>
 
+      {!isLoading && playLimit ? (
+        <div className={`rounded-xl p-3 ${overLimit ? "border border-amber-500/30 bg-amber-500/5" : "bg-surface-inset"}`}>
+          <p className="text-xs font-medium uppercase tracking-wide text-muted">Effective stack max</p>
+          <p className="num text-xl font-semibold text-foreground">{formatMoney(playLimit.toDecimalPlaces(0, 1))}</p>
+          <p className="text-xs text-muted">
+            Lose up to this and everyone only loses their own percent. Past it, someone&apos;s stake is gone and the rest comes out of the others&apos; cash. Counts every buy-in until the session ends, before pay and fees.
+          </p>
+          {overLimit ? <p className="text-xs text-amber-400">The open session has {formatMoney(overLimit.buy_in)} in play, over the max.</p> : null}
+        </div>
+      ) : null}
       {isLoading ? <p className="text-sm text-muted">Loading…</p> : null}
       {error ? <p className="text-xs text-red-400">Couldn&apos;t load the fund. It needs a connection.</p> : null}
       {!error && feesMissing ? <p className="text-xs text-red-400">Couldn&apos;t load backer fees, so shares here may be off. Reload with a connection.</p> : null}
@@ -239,6 +257,7 @@ export function TripFund({ trip }: { trip: string }) {
                     {m.pledged.greaterThan(0) ? <span className="num"> · asked {formatMoney(m.pledged)}</span> : null}
                   </p>
                   {m.fixed ? <FixedActionStatus fixed={m.fixed} left={m.dueBack} /> : null}
+                  {canEdit && feesReady && m.share.greaterThan(0) && canRemoveOwner(summary, m.key) ? <RemoveOwner trip={trip} member={m} onAdd={add} /> : null}
                 </div>
                 <div className="shrink-0 text-right">
                   <p className={`num text-sm font-semibold ${m.dueBack.isNegative() ? "text-red-400" : "text-foreground"}`}>{formatMoney(m.dueBack)}</p>
@@ -443,7 +462,7 @@ function History({ entries, uncounted, lumped, canEdit, onRemove }: { entries: F
               <div className="flex shrink-0 items-center gap-2">
                 <p className={`num text-sm font-semibold ${tone}`}>
                   {sign}
-                  {entry.kind === "action" ? (entry.action_pct ? `${entry.category === CAP ? "max " : ""}${entry.action_pct}%` : entry.category === CAP ? "lifted" : "ended") : formatMoney(entry.amount)}
+                  {entry.kind === "action" ? (entry.action_pct ? `${entry.category === CAP ? "max " : ""}${entry.action_pct}%` : entry.category === CAP ? "lifted" : entry.category === OUT ? "out" : "ended") : formatMoney(entry.amount)}
                 </p>
                 {canEdit ? (
                   <button

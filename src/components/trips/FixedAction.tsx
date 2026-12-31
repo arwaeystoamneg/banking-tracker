@@ -14,10 +14,10 @@ import { Chip } from "@/components/ui/Chip";
 /** Under someone's name in "Who owns it": how close a fixed deal is to its limit, or that it's over. */
 export function FixedActionStatus({ fixed, left }: { fixed: FixedAction; left: Decimal }) {
   if (!fixed.active) {
-    if (left.abs().lessThan(0.005)) return <p className="text-xs text-muted">Fixed deal ended, all settled.</p>;
+    if (left.abs().lessThan(0.01)) return <p className="text-xs text-muted">Out, all settled.</p>;
     return (
       <p className="text-xs text-amber-400">
-        {fixed.pulledOn ? `Out since ${formatDateForDisplay(fixed.pulledOn)}: lost ${formatMoney(fixed.lost)}${fixed.limit.greaterThan(0) ? ` of a ${formatMoney(fixed.limit)} limit` : ""}. ` : "Fixed deal ended. "}
+        {fixed.pulledOn ? `Out since ${formatDateForDisplay(fixed.pulledOn)}: lost ${formatMoney(fixed.lost)}${fixed.limit.greaterThan(0) ? ` of a ${formatMoney(fixed.limit)} limit` : ""}. ` : "Out. "}
         {left.isNegative() ? `They owe ${formatMoney(left.abs())}.` : `Send back ${formatMoney(left)}, then record it as Returned.`}
       </p>
     );
